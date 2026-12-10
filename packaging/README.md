@@ -38,7 +38,11 @@ cd packaging
 $version = (Get-Content -LiteralPath ..\VERSION -Raw).Trim()
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Qp `
   installer.iss
-7z a -tzip -mx=7 "dist/AirPlayReceiver_Portable_$version.zip" "./stage/AirPlay接收器"
+7z a -tzip -mx=7 -mcu=on "dist/AirPlayReceiver_Portable_$version.zip" "./stage/AirPlay接收器"
+# 必须验证：自动更新用 java.util.zip.ZipFile 读包，文件名不是 UTF-8 会直接抛
+# java.util.zip.ZipException: invalid CEN header (bad entry name or comment)
+& ..\jre\bin\jar.exe tf "dist/AirPlayReceiver_Portable_$version.zip" > $null
+if ($LASTEXITCODE -ne 0) { throw "portable zip is not readable by java.util.zip - rebuild with -mcu=on" }
 ```
 
 Inno Setup 未装时：`winget install --id JRSoftware.InnoSetup -e`
@@ -56,7 +60,7 @@ Inno Setup 未装时：`winget install --id JRSoftware.InnoSetup -e`
 
 - 正式版标签使用 `vX.Y.Z`，便携资产命名为 `AirPlayReceiver_Portable_X.Y.Z.zip`，并上传到本仓库对应的 GitHub Release。自动更新使用便携包，安装版与便携版共用这一流程。
 - GitHub API 中资产的 `state` 必须为 `uploaded`，`size` 必须有效，`digest` 必须包含 `sha256:<64 位十六进制值>`；没有校验值时只提供手动下载入口。
-- ZIP 保持一个顶层目录（如 `AirPlay接收器/`）。必须包含 `jre`、`gstreamer`、两个 JAR、`AirPlayReceiver.exe` 和两个启动 BAT。不要直接打包开发目录或 `.airplay-update`。
+- ZIP 保持一个顶层目录（如 `AirPlay接收器/`）。**文件名必须是 UTF-8 且带 0x800 标志**：Windows 版 7-Zip 默认按本地代码页（936）写中文名且不置标志，Java 21 的 `ZipFile` 会抛 `invalid CEN header (bad entry name or comment)`，自动更新直接失败。打包一律加 `-mcu=on`，并用 `jar tf` 验证能列目录。必须包含 `jre`、`gstreamer`、两个 JAR、`AirPlayReceiver.exe` 和两个启动 BAT。不要直接打包开发目录或 `.airplay-update`。
 - `build_patch.ps1` 会编译并嵌入 `updater/AirPlayUpdater.exe`、版本资源和 `airplay-update-protocol.txt`（当前协议为 `1`）。发布时必须使用重新构建的 JAR，不要仅修改 ZIP 文件名；旧包缺少此协议时，下载后会拒绝自动安装。
 - 更新只替换明确列出的运行文件，不覆盖 `application.properties`、日志、开发源码或其他用户文件。安装器覆盖安装时也仅在配置不存在时写入默认配置。
 - 更新助手先确认原启动器 PID 和启动时间，等待原程序退出，再备份、替换、验证新版 JRE/JAR 并等待新界面初始化成功。接收服务在双方确认后才可启动。失败时尝试还原旧运行文件；备份及诊断记录留在 `.airplay-update/<任务 ID>/`。
