@@ -219,6 +219,12 @@ final class ServerProcessManager implements AutoCloseable {
         List<String> command = List.of(
                 javaExecutable.toString(),
                 "-Dfile.encoding=UTF-8",
+                // jmdns 3.5.8 opens its mDNS socket through a dual-stack DatagramChannel.
+                // On Windows that makes MulticastSocket.setNetworkInterface fail with
+                // "SocketException: Invalid argument: setsockopt"; JmDNS.create() then throws
+                // for every interface and the receiver answers no mDNS query at all, so
+                // Apple devices never list this PC. Force the IPv4 stack.
+                "-Djava.net.preferIPv4Stack=true",
                 "-jar",
                 serverJar.toString(),
                 "--spring.config.additional-location=" + configuration.toUri(),

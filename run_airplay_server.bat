@@ -42,7 +42,9 @@ echo Gstreamer 路径: %GSTREAMER_PATH%
 echo ========================================
 
 REM 启动 AirPlay 服务器
-"%JAVA_HOME%\bin\java.exe" -jar "%CURRENT_DIR%java-airplay-server-fixed.jar" --spring.config.additional-location="file:%CURRENT_DIR%application.properties"
+REM -Djava.net.preferIPv4Stack=true: jmdns 在 Windows 上会因双栈套接字设置组播网卡失败
+REM (SocketException: Invalid argument: setsockopt)，导致 mDNS 不应答、苹果设备搜不到本机。
+"%JAVA_HOME%\bin\java.exe" -Djava.net.preferIPv4Stack=true -jar "%CURRENT_DIR%java-airplay-server-fixed.jar" --spring.config.additional-location="file:%CURRENT_DIR%application.properties"
 set "SERVER_EXIT_CODE=%ERRORLEVEL%"
 
 echo.
