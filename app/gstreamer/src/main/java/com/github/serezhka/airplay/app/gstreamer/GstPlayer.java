@@ -1,5 +1,6 @@
 package com.github.serezhka.airplay.app.gstreamer;
 
+import com.github.serezhka.airplay.app.common.display.FullscreenController;
 import com.github.serezhka.airplay.app.common.hls.HlsPlaybackMath;
 import com.github.serezhka.airplay.app.common.support.NativeProcessLog;
 import com.github.serezhka.airplay.app.gstreamer.display.GstFullscreenWindow;
@@ -36,11 +37,13 @@ import java.awt.Color;
 import java.awt.Component;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 @Slf4j
-public class GstPlayer implements Playback {
+public class GstPlayer implements Playback, FullscreenController {
 
     static {
         GstPlayerUtils.configurePaths();
@@ -93,15 +96,21 @@ public class GstPlayer implements Playback {
     private int mirrorRevealWaits;
     private volatile Playback.Observer observer = Playback.Observer.NONE;
     private volatile double volumeLinear = 1.0;
+    private final CopyOnWriteArrayList<Consumer<Boolean>> fullscreenListeners = new CopyOnWriteArrayList<>();
 
     private AudioStreamInfo.CompressionType audioCompressionType;
 
     public GstPlayer() {
-        this(60);
+        this(60, true);
     }
 
     public GstPlayer(int fps) {
-        log.info("GStreamer debug log: {}", NativeProcessLog.playerLogFile("gstreamer"));
+        this(fps, true);
+    }
+
+    public GstPlayer(int fps, boolean fullscreen) {
+        GstFullscreenWindow.setFullscreen(fullscreen);
+        log.info("GStreamer debug log: {}; fullscreen={}", NativeProcessLog.playerLogFile("gstreamer"), fullscreen);
         hls.setOnEnded(() -> observer.onEnded());
         hls.setOnPresented(() -> {
             GstFullscreenWindow.releaseStill();
@@ -218,6 +227,9 @@ public class GstPlayer implements Playback {
             mirrorView = video;
             attachWindow = () -> {
             };
+        }
+        if (mirrorView != null) {
+            GstFullscreenWindow.addReattachAction(attachWindow);
         }
     }
 
@@ -560,5 +572,29 @@ public class GstPlayer implements Playback {
 
     boolean isFullscreenConfigured() {
         return nativeFullscreen || window != null && window.isUndecorated() && !window.isResizable();
+    }
+
+    @Override
+    public boolean isFullscreen() {
+        return GstFullscreenWindow.isFullscreen();
+    }
+
+    @Override
+    public void setFullscreen(boolean fullscreen) {
+        GstFullscreenWindow.setFullscreen(fullscreen);
+        for (Consumer<Boolean> listener : fullscreenListeners) {
+            try {
+                listener.accept(fullscreen);
+            } catch (Throwable exception) {
+                log.warn("Unable to notify a fullscreen listener", exception);
+            }
+        }
+    }
+
+    @Override
+    public void addFullscreenListener(Consumer<Boolean> listener) {
+        Consumer<Boolean> checked = java.util.Objects.requireNonNull(listener, "listener");
+        fullscreenListeners.add(checked);
+        checked.accept(isFullscreen());
     }
 }

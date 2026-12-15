@@ -1,167 +1,125 @@
-<!-- markdownlint-disable-next-line -->
-<div align="center">
+# Java AirPlay Server
 
-  <!-- markdownlint-disable-next-line -->
-  # Java AirPlay
+English | [简体中文](README.zh-CN.md)
 
-  Open-source AirPlay server in Java — receive audio, screen mirroring, and HLS video,
-  and cast a local stream to other AirPlay devices.
+[![GitHub release](https://img.shields.io/github/v/release/Druadach/java-airplay)](https://github.com/Druadach/java-airplay/releases)
+[![build](https://github.com/Druadach/java-airplay/actions/workflows/build.yaml/badge.svg)](https://github.com/Druadach/java-airplay/actions/workflows/build.yaml)
+![ViewCount](https://views.whatilearened.today/views/github/Druadach/java-airplay.svg)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](http://opensource.org/licenses/MIT)
+[![LINUX DO](https://img.shields.io/badge/LINUX-DO-FFB003.svg)](https://linux.do)
 
-  [![CI][badge-ci]][ci]&nbsp;
-  [![GitHub release][badge-release]][releases]&nbsp;
-  [![License: MIT][badge-license]][license]&nbsp;
-  [![Java][badge-java]][openjdk]&nbsp;
-  [![Donate][badge-donate]][donate]&nbsp;
-  ![ViewCount][badge-views]
+This software mirrors iPhone, iPad and Mac screens to a Windows PC, up to 4K @ 60 FPS. It is a Windows-focused fork of [serezhka/java-airplay](https://github.com/serezhka/java-airplay).
 
-</div>
+Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (modular `protocol / server / client / app-*`, Spring Boot 4, Java 21, GStreamer / FFmpeg / MSE players), while the fork keeps its Windows delivery layer: bilingual launcher GUI, automatic updates, EXE installer, portable ZIP, bundled JRE 21 and GStreamer, tray menu, runtime fullscreen switching and the Windows IPv4 mDNS fix.
 
-## Features
+---
 
-- AirPlay audio and screen mirroring (FairPlay decrypt)
-- HLS video playback
-- Three playback backends: GStreamer, FFmpeg (`ffplay`), and browser MSE (Chromium)
-- System tray with cast picker (discover LAN receivers and send a stream)
+## What's new in v1.3.0
 
-## Experimental features
+- **Rebased onto upstream 1.1.x** (includes the 1.1.0/1.1.1 work and PR #31 `fix/live-audio-lifecycle`):
+  - Live audio RTP reorder buffer (~40 ms), sequence wrap-around handling, FLUSH / RECORD RTP-Info, larger UDP receive buffers.
+  - Session lifecycle fixes: old music stream stops when a new session starts, unified `stopSessionAudio`, session takeover stops foreign audio/video, `PresentationEndPolicy`.
+  - One shared fullscreen stage across mirror and streamed video (HLS / MSE), no window teardown on item or mirror switches.
+  - HLS improvements (YouTube and other HLS sources): first-playlist 404 fallback to the highest AVC variant, wall-clock `/playback-info`, FCUP with session ID, loading picture until first frame, Music artwork reception and HTTP serving.
+  - FFmpeg player rewritten with its own audio decoding (libav AAC/ALAC → ffplay PCM), process lifecycle hardening.
+  - MSE (Chromium) backend is now part of the upstream code base (not exposed in the launcher yet).
+- **Kept fork features**
+  - Windows launcher GUI (中文 / English), config validation, tray menu, auto start, single-instance control.
+  - Automatic updates (GitHub releases, updater transaction with rollback), Inno Setup installer, portable ZIP.
+  - Runtime fullscreen toggle for GStreamer: `F11` / `Esc`, tray menu checkbox, launcher `Start fullscreen` setting.
+  - `-Djava.net.preferIPv4Stack=true` so mDNS discovery works on Windows dual-stack hosts.
+  - Bundled JRE 21 and GStreamer runtime, no system dependencies.
+- **Configuration keys renamed** to upstream names: `airplay.serverName` → `airplay.server-name`, `player.gstreamer.fullscreen` → `airplay.fullscreen`. Existing files are migrated automatically on save; old `vlc` / `h264-dump` player values fall back to `gstreamer`.
 
-- Cast synthetic test A/V (`client.video.src=videotest`, `client.audio.src=audiotest`)
-  to another AirPlay receiver from the tray menu — useful for end-to-end send-path checks
+---
 
-## Quick start
+## Download
 
-### From source
+Build outputs are produced by `packaging/package.ps1`:
 
-```shell
-git clone https://github.com/serezhka/java-airplay.git
-cd java-airplay
+| File | Type | Description |
+| --- | --- | --- |
+| `AirPlayReceiver_Setup_<version>.exe` | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
+| `AirPlayReceiver_Portable_<version>.zip` | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe |
 
-# gstreamer
-./gradlew :app:gstreamer:bootRun
+---
 
-# ffmpeg
-./gradlew :app:ffmpeg:bootRun
+## 1. Quick Start in 3 Steps
 
-# mse
-./gradlew :app:mse:bootRun
+1. **Launch the app** — run `AirPlayReceiver.exe` (installed or portable), or `run_airplay_gui.bat`.
+2. **Configure and start** — defaults: 1080p / 60 FPS, GStreamer player, windowed mode, system language. Pick the language at the top, set the AirPlay name / resolution / frame rate, then click **Start**. Status turns to **Running** when AirPlay is ready.
+3. **Connect from Apple devices** — same LAN → Control Center → Screen Mirroring → select the AirPlay server name.
 
-# builds all fat jars
-./gradlew :app:gstreamer:bootJar :app:ffmpeg:bootJar :app:mse:bootJar
+> **Note:** On the first run Windows Firewall asks for network access. Click **Allow access**, otherwise AirPlay discovery will not work.
+
+The command-line launcher `run_airplay_server.bat` runs `java-airplay-gstreamer.jar` directly and reads the same `application.properties`.
+
+---
+
+## 2. Configuration (`application.properties`)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `airplay.server-name` | `AirPlay - PC` | Name shown in the Apple device's AirPlay list |
+| `airplay.width` / `airplay.height` | `1920` / `1080` | Advertised video resolution (up to 3840×2160) |
+| `airplay.fps` | `60` | Advertised frame rate |
+| `airplay.hls-enabled` | `true` | HLS (YouTube etc.) support |
+| `airplay.tray-enabled` | `true` | Server-side system tray menu (cast picker, fullscreen toggle, quit) |
+| `airplay.fullscreen` | `true` | Start in fullscreen; `false` opens a resizable 1280×720 window |
+| `player.implementation` | `gstreamer` | `gstreamer` (built-in) or `ffmpeg` (needs `ffplay.exe`) |
+| `launcher.language` | `system` | `system`, `zh-CN` or `en-US` |
+| `launcher.autoStart.enabled` | `false` | Start the launcher with Windows |
+| `launcher.autoStart.runService` | `false` | Also start the AirPlay service on login |
+| `launcher.startMinimized` | `false` | Start minimized to tray |
+| `launcher.closeToTray` | `true` | Closing the launcher window hides it to tray |
+
+Launcher-managed keys (`launcher.*`, `player.implementation`) are written by the GUI. `airplay.server-name` and `airplay.fullscreen` changes require a service restart; the launcher does this automatically when you click **Apply & Restart**.
+
+### Fullscreen
+
+- GStreamer: switch between fullscreen and a resizable window at runtime — `F11` or `Esc` in the video window, the tray menu checkbox, or the launcher control. The video pipeline is re-bound to the new window without restarting the server.
+- FFmpeg: `airplay.fullscreen` is applied when `ffplay` starts (windowed mode = 1280×720, resizable).
+
+### Player options
+
+- `gstreamer` (default, bundled): hardware-friendly D3D11 sink on Windows, fallback to X11/auto sink; supports runtime fullscreen switching.
+- `ffmpeg`: uses `ffplay.exe`; audio is decoded inside the FFmpeg player; requires `ffplay.exe` on the PATH or next to the launcher.
+
+---
+
+## 3. For Developers
+
+Requirements: JDK 21 (Temurin recommended). The Gradle wrapper downloads Gradle 9.9.1.
+
+```bash
+./gradlew test                                       # unit tests
+./gradlew :app:gstreamer:bootJar :app:ffmpeg:bootJar # server jars
 ```
 
-### Pre-built jar
+Windows build (launcher + native updater + tests + validation):
 
-Download the [latest release](https://github.com/serezhka/java-airplay/releases/latest), then run one backend:
-
-```shell
-java -jar java-airplay-gstreamer-{version}.jar
-java -jar java-airplay-ffmpeg-{version}.jar
-java -jar java-airplay-mse-{version}.jar
-```
-Or double-click.
-
-On the phone, tablet, or Mac in the same network open **Screen Mirroring** (or AirPlay from a video app)
-and pick the advertised name (default: `JavaAirPlay`)
-
-## Configuration
-
-Each fat jar ships its own `application.properties` (`app/gstreamer`, `app/ffmpeg`, `app/mse`).
-Override by placing `application.properties` in the working directory:
-
-```properties
-# Receiver
-airplay.server-name=JavaAirPlay
-airplay.width=1920
-airplay.height=1080
-airplay.fps=60
-airplay.hls-enabled=true
-airplay.mdns-loopback=false
-airplay.tray-enabled=true
-# Cast sender (gst/ffmpeg): videotest|screencapture|none  /  audiotest|none
-# MSE jar default is none/none (cast off)
-client.video.src=videotest
-client.audio.src=audiotest
-# Dump (optional receive-side sidecar)
-dump.enabled=false
-dump.directory=dumps
-dump.protocol=true
-dump.video=true
-dump.audio=true
-dump.playlist=true
-dump.artwork=true
-dump.videoFps=60
+```powershell
+./build_patch.ps1            # builds jars, launcher jar, runs launcher/native tests, validates installation
+./packaging/package.ps1      # stages jre + gstreamer + jars, builds AirPlayReceiver.exe, installer and portable zip
 ```
 
-## Playback backends
+`build_patch.ps1` expects a JDK in `.\jre\bin` or `JAVA_HOME`; `packaging/package.ps1` takes `-JreDir` / `-GstreamerDir` (defaults: `.\jre`, `.\gstreamer`).
 
-GStreamer, FFmpeg, and MSE are separate apps. Install the runtime that matches the jar
-or `bootRun` task you start
+Module layout:
 
-### GStreamer
+- `protocol/` — AirPlay/RTSP protocol model
+- `server/` — Netty control/audio servers, session management, mDNS advertiser, HLS FCUP/playlist HTTP
+- `client/` — test client
+- `app/common/` — config, tray menu, playback interfaces, launcher control server, HLS helpers
+- `app/gstreamer/`, `app/ffmpeg/`, `app/mse/` — player backends
+- `launcher/` — Swing launcher (fork)
+- `packaging/` — C# receiver/updater, Inno Setup script, icon, packaging script (fork)
 
-Install: [GStreamer documentation](https://gstreamer.freedesktop.org/documentation/installing/) · [Downloads](https://gstreamer.freedesktop.org/download/)
+---
 
-#### Known issues
+## Upstream Projects and Licensing
 
-On Windows 11 with **Smart App Control** enabled, HLS may fail to decode: the official
-GStreamer runtime ships unsigned plugin DLLs, and SAC blocks them when Java loads them.
-There is no per-app allowlist. Mirroring may still work if those plugins are already
-trusted; for HLS on Windows use the FFmpeg backend, turn SAC off or disable hls with `airplay.hls-enabled=false`
+- [serezhka/java-airplay](https://github.com/serezhka/java-airplay) — original project (MIT)
+- [GStreamer](https://gstreamer.freedesktop.org/), [FFmpeg](https://ffmpeg.org/), [JmDNS](https://github.com/jmdns/jmdns)
 
-### FFmpeg
-
-Uses `ffplay` on `PATH`.
-
-Install: [FFmpeg download](https://ffmpeg.org/download.html)
-
-### MSE (Chromium)
-
-Uses a bundled localhost page (hls.js, jmuxer, WebCodecs) inside a system Chromium
-class browser — no GStreamer or FFmpeg install required for **receive** playback.
-
-Install a recent **Google Chrome**, **Chromium**, or **Microsoft Edge**, or set
-`-Dairplay.mse.browser=` to the binary path.
-
-## Session dump
-
-Set `dump.enabled=true` to record beside the live player under
-`dumps/<timestamp>_<sessionId>/`:
-
-- `protocol/` — RTSP/HTTP captures
-- `media/` — decrypted `.h264` / remuxed `.mp4`, audio `.caf` / `.aac`
-- `extras/` — HLS playlists, artwork, DMAP metadata when present
-
-## Support
-
-If this project helps you, consider a one-time donation 🍷
-
-[![Donate with Stripe][badge-donate]][donate]
-
-## Related projects
-
-This monorepo unites the former:
-
-- [java-airplay-lib](https://github.com/serezhka/java-airplay-lib)
-- [java-airplay-server](https://github.com/serezhka/java-airplay-server)
-- [java-airplay-server-examples](https://github.com/serezhka/java-airplay-server-examples)
-
-## Old demo
-
-- [Raspberry Pi 4 Model B (1280×720 @ 24 fps)](https://youtu.be/uRvgVkLWfSI)
-- [Windows laptop (1920×1080 @ 30 fps)](https://youtu.be/RT1hVWGJzos)
-
-## License
-
-[MIT](http://opensource.org/licenses/MIT)
-
-[badge-ci]: https://github.com/serezhka/java-airplay/actions/workflows/ci.yaml/badge.svg
-[badge-release]: https://img.shields.io/github/v/release/serezhka/java-airplay
-[badge-license]: https://img.shields.io/badge/license-MIT-blue.svg
-[badge-java]: https://img.shields.io/badge/Java-21-orange?logo=openjdk&logoColor=white
-[badge-donate]: https://img.shields.io/badge/Donate-Stripe-635bff?logo=stripe&logoColor=white
-[badge-views]: https://views.whatilearened.today/views/github/serezhka/java-airplay.svg
-[ci]: https://github.com/serezhka/java-airplay/actions/workflows/ci.yaml
-[releases]: https://github.com/serezhka/java-airplay/releases
-[donate]: https://donate.stripe.com/7sYdR907A5yV1BYgYy7EQ05
-[license]: https://opensource.org/licenses/MIT
-[openjdk]: https://openjdk.org/
+This project is licensed under the MIT License.

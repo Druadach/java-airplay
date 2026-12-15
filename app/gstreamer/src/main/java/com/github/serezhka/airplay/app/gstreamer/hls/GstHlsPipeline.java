@@ -187,6 +187,7 @@ public final class GstHlsPipeline {
             hlsCanvas = display.canvas();
             Element overlaySink = GstVideoSinkFactory.overlayTarget(videoSink, "hls-sink");
             hlsOverlay = VideoOverlay.wrap(overlaySink);
+            GstFullscreenWindow.addReattachAction(this::bindHlsOverlay);
             pipeline.getBus().setSyncHandler(message -> {
                 if (!VideoOverlay.isPrepareWindowHandleMessage(message)) {
                     return BusSyncReply.PASS;

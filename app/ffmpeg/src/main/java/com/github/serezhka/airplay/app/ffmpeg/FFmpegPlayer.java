@@ -34,6 +34,7 @@ public class FFmpegPlayer implements Playback {
     private static final int DEFER_CAP = 6 * 1024 * 1024;
 
     private final int fps;
+    private final boolean fullscreen;
     private final FfmpegHlsPipeline hls = new FfmpegHlsPipeline();
     private final ScheduledExecutorService handoffExec = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "ffmpeg-handoff");
@@ -63,11 +64,17 @@ public class FFmpegPlayer implements Playback {
     private volatile Double pendingStartSeekSeconds;
 
     public FFmpegPlayer() {
-        this(60);
+        this(60, true);
     }
 
     public FFmpegPlayer(int fps) {
+        this(fps, true);
+    }
+
+    public FFmpegPlayer(int fps, boolean fullscreen) {
         this.fps = fps;
+        this.fullscreen = fullscreen;
+        hls.setFullscreen(fullscreen);
         hls.setOnEnded(() -> observer.onEnded());
         hls.setOnPresented(() -> {
             releaseCoverAfter(0);
@@ -360,7 +367,7 @@ public class FFmpegPlayer implements Playback {
         stopVideoProcessLocked();
         try {
             // Video-only: -an + dummy SDL audio (see FfplayProcess.applyDisplayEnv).
-            h264Process = FfplayProcess.startH264Pipe(this.fps);
+            h264Process = FfplayProcess.startH264Pipe(this.fps, fullscreen);
             h264Out = h264Process.getOutputStream();
             lastVideoFlushNanos = 0;
         } catch (IOException e) {

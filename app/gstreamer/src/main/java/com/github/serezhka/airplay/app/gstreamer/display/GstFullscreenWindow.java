@@ -4,7 +4,9 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * One fullscreen frame for mirror and streamed video.
@@ -22,20 +24,31 @@ public final class GstFullscreenWindow {
     /** Frozen frame held over a retarget so the canvas can go black underneath. */
     public static final int LAYER_HOLD = 3;
 
+    private static final int WINDOWED_WIDTH = 1280;
+    private static final int WINDOWED_HEIGHT = 720;
+
     private static JFrame host;
     private static JLayeredPane stage;
     private static StillCanvas still;
     private static boolean revealed;
     private static boolean correcting;
+    private static boolean fullscreen = true;
+    private static KeyEventDispatcher fullscreenKeys;
+    /** Re-binds VideoOverlay handles after the frame is re-created by a fullscreen switch. */
+    private static final CopyOnWriteArrayList<Runnable> reattachActions = new CopyOnWriteArrayList<>();
 
-    /** One undecorated frame for mirror and streamed video. */
+    /** One frame for mirror and streamed video: fullscreen or a resizable window. */
     public static synchronized JFrame host() {
         if (host == null) {
-            JFrame window = new JFrame("JavaAirPlay");
-            window.setUndecorated(true);
-            window.setAlwaysOnTop(true);
-            window.setResizable(false);
+            JFrame window = new JFrame(fullscreen ? "" : "JavaAirPlay");
+            window.setUndecorated(fullscreen);
+            window.setAlwaysOnTop(fullscreen);
+            window.setResizable(!fullscreen);
             window.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+            if (!fullscreen) {
+                window.setSize(WINDOWED_WIDTH, WINDOWED_HEIGHT);
+                window.setLocationRelativeTo(null);
+            }
             window.getContentPane().setBackground(Color.BLACK);
             window.getContentPane().setLayout(new BorderLayout());
             JLayeredPane pane = new JLayeredPane();
@@ -53,8 +66,32 @@ public final class GstFullscreenWindow {
             });
             host = window;
             stage = pane;
+            installKeyBindings();
         }
         return host;
+    }
+
+    /** F11 toggles fullscreen, Esc returns to the windowed picture while the frame has focus. */
+    private static void installKeyBindings() {
+        if (fullscreenKeys != null) {
+            return;
+        }
+        fullscreenKeys = event -> {
+            if (event.getID() != KeyEvent.KEY_RELEASED || host == null
+                    || !host.isVisible() || !host.isActive()) {
+                return false;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_F11) {
+                setFullscreen(!fullscreen);
+                return true;
+            }
+            if (event.getKeyCode() == KeyEvent.VK_ESCAPE && fullscreen) {
+                setFullscreen(false);
+                return true;
+            }
+            return false;
+        };
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(fullscreenKeys);
     }
 
     /** Draw under the current picture. Does not raise, hide, or re-enter fullscreen. */
@@ -143,6 +180,70 @@ public final class GstFullscreenWindow {
         });
     }
 
+    public static synchronized boolean isFullscreen() {
+        return fullscreen;
+    }
+
+    /** Switch between exclusive fullscreen and a resizable window at runtime. */
+    public static synchronized void setFullscreen(boolean value) {
+        if (fullscreen == value) {
+            return;
+        }
+        fullscreen = value;
+        if (host == null) {
+            return;
+        }
+        onEdt(GstFullscreenWindow::applyWindowMode);
+    }
+
+    /** Player overlay binding, re-run whenever the frame peer is re-created. */
+    public static void addReattachAction(Runnable action) {
+        if (action != null) {
+            reattachActions.addIfAbsent(action);
+        }
+    }
+
+    private static void applyWindowMode() {
+        if (host == null) {
+            return;
+        }
+        boolean wasVisible = host.isVisible();
+        leaveFullscreen();
+        revealed = false;
+        host.dispose();
+        host.setUndecorated(fullscreen);
+        host.setAlwaysOnTop(fullscreen);
+        host.setResizable(!fullscreen);
+        host.setTitle(fullscreen ? "" : "JavaAirPlay");
+        if (fullscreen) {
+            host.setBounds(screenBounds());
+        } else {
+            host.setSize(WINDOWED_WIDTH, WINDOWED_HEIGHT);
+            host.setLocationRelativeTo(null);
+        }
+        if (wasVisible) {
+            host.setVisible(true);
+            revealed = true;
+            if (fullscreen) {
+                enterFullscreen();
+            }
+            host.validate();
+            fillAll();
+            runReattach();
+            host.toFront();
+        }
+    }
+
+    private static void runReattach() {
+        for (Runnable action : reattachActions) {
+            try {
+                action.run();
+            } catch (Throwable ignored) {
+                // The sink may not be mapped yet; the next PrepareWindowHandle binds it.
+            }
+        }
+    }
+
     public static void onEdt(Runnable action) {
         if (SwingUtilities.isEventDispatchThread()) {
             action.run();
@@ -167,7 +268,7 @@ public final class GstFullscreenWindow {
     }
 
     public static boolean stageFullscreen() {
-        if (host == null || !host.isVisible()) {
+        if (!fullscreen || host == null || !host.isVisible()) {
             return false;
         }
         Rectangle screen = screenBounds();
@@ -239,6 +340,13 @@ public final class GstFullscreenWindow {
         if (revealed) {
             return;
         }
+        if (!fullscreen) {
+            host.setVisible(true);
+            revealed = true;
+            fillAll();
+            runReattach();
+            return;
+        }
         Rectangle bounds = screenBounds();
         host.setBounds(bounds);
         host.setVisible(true);
@@ -257,6 +365,7 @@ public final class GstFullscreenWindow {
             enterFullscreen();
         }
         fillAll();
+        runReattach();
     }
 
     private static void enterFullscreen() {
@@ -292,7 +401,7 @@ public final class GstFullscreenWindow {
     }
 
     private static void enforceScreenBounds() {
-        if (correcting || host == null || !revealed) {
+        if (!fullscreen || correcting || host == null || !revealed) {
             return;
         }
         // Ignore ordinary resizes. Only a collapse to a few pixels is the
@@ -344,9 +453,14 @@ public final class GstFullscreenWindow {
         int width = stage.getWidth();
         int height = stage.getHeight();
         if (width < 2 || height < 2) {
-            Rectangle bounds = screenBounds();
-            width = bounds.width;
-            height = bounds.height;
+            if (!fullscreen && host != null && host.getWidth() >= 2 && host.getHeight() >= 2) {
+                width = host.getWidth();
+                height = host.getHeight();
+            } else {
+                Rectangle bounds = screenBounds();
+                width = bounds.width;
+                height = bounds.height;
+            }
         }
         component.setBounds(0, 0, width, height);
     }

@@ -25,3 +25,15 @@ __pycache__/
 **/.dt-creds*.json
 **/dt-creds.json
 /runs
+
+# Fork packaging / launcher output
+/launcher/build/
+/packaging/stage/
+/packaging/dist/
+/packaging/AirPlayReceiver.exe
+/java-airplay-gstreamer.jar
+/java-airplay-ffmpeg.jar
+/java-airplay-launcher.jar
+/test-results/
+/build-*.log
+/hs_err_pid*.log

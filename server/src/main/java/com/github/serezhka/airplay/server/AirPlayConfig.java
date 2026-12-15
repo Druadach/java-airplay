@@ -12,4 +12,6 @@ public class AirPlayConfig {
     private boolean mdnsLoopback;
     /** System tray menu (cast picker + quit). Bound from {@code airplay.tray-enabled}. */
     private boolean trayEnabled = true;
+    /** Fullscreen (default) or a resizable 1280x720 window; toggled at runtime by GStreamer. */
+    private boolean fullscreen = true;
 }

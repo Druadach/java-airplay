@@ -5,6 +5,10 @@ import com.formdev.flatlaf.FlatLightLaf;
 import com.formdev.flatlaf.util.SystemInfo;
 import com.github.serezhka.airplay.client.cast.MirrorCaster;
 import com.github.serezhka.airplay.client.discovery.ServiceDiscovery;
+import com.github.serezhka.airplay.app.common.display.FullscreenController;
+import com.github.serezhka.airplay.app.common.lifecycle.ApplicationShutdown;
+import com.github.serezhka.airplay.server.Playback;
+import dorkbox.systemTray.Checkbox;
 import dorkbox.systemTray.MenuItem;
 import dorkbox.systemTray.Separator;
 import dorkbox.systemTray.SystemTray;
@@ -68,12 +72,17 @@ public class SystemTrayMenu {
     private final AtomicReference<CastDeviceMenu.DeviceState> deviceState =
             new AtomicReference<>(CastDeviceMenu.DeviceState.IDLE);
     private final AtomicBoolean rebuildScheduled = new AtomicBoolean();
+    private final AtomicBoolean quitStarted = new AtomicBoolean();
 
     public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster) {
-        this(context, mirrorCaster, null);
+        this(context, mirrorCaster, null, null);
     }
 
     public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster, String serverName) {
+        this(context, mirrorCaster, serverName, null);
+    }
+
+    public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster, String serverName, Playback playback) {
         this.context = context;
         this.mirrorCaster = mirrorCaster;
         this.castEnabled = mirrorCaster.isCastMediaEnabled();
@@ -94,6 +103,30 @@ public class SystemTrayMenu {
         deviceMenu = new CastDeviceMenu(
                 systemTray,
                 device -> castExecutor.execute(() -> onDeviceClick(device)));
+
+        if (playback instanceof FullscreenController fullscreenController) {
+            Checkbox fullscreenItem = new Checkbox("Fullscreen");
+            fullscreenItem.setChecked(fullscreenController.isFullscreen());
+            fullscreenItem.setCallback(event -> {
+                boolean target = fullscreenItem.getChecked();
+                try {
+                    fullscreenController.setFullscreen(target);
+                    log.info("Fullscreen mode changed to {}", target);
+                } catch (Throwable exception) {
+                    fullscreenItem.setChecked(fullscreenController.isFullscreen());
+                    log.error("Unable to change fullscreen mode", exception);
+                }
+            });
+            fullscreenController.addFullscreenListener(fullscreen -> {
+                Runnable update = () -> fullscreenItem.setChecked(fullscreen);
+                if (SwingUtilities.isEventDispatchThread()) {
+                    update.run();
+                } else {
+                    SwingUtilities.invokeLater(update);
+                }
+            });
+            systemTray.getMenu().add(fullscreenItem);
+        }
 
         // Donate / Github / Exit are fixed on the root menu — never rebuilt (GTK peer safety).
         systemTray.getMenu().add(new Separator());
@@ -251,6 +284,16 @@ public class SystemTrayMenu {
 
     private void exitApp() {
         log.info("Exit requested — shutting down receiver");
+        ApplicationShutdown.quitAsync(
+                quitStarted,
+                this::cleanupForExit,
+                () -> SpringApplication.exit(context, () -> 0),
+                System::exit,
+                code -> Runtime.getRuntime().halt(code),
+                ApplicationShutdown.DEFAULT_TIMEOUT_MILLIS);
+    }
+
+    private void cleanupForExit() {
         try {
             mirrorCaster.close();
         } catch (Exception ignored) {
@@ -260,8 +303,6 @@ public class SystemTrayMenu {
         if (systemTray != null) {
             systemTray.shutdown();
         }
-        SpringApplication.exit(context, () -> 0);
-        System.exit(0);
     }
 
     static String donateUrl() {

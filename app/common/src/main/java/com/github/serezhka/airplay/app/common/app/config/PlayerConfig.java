@@ -2,11 +2,14 @@ package com.github.serezhka.airplay.app.common.app.config;
 
 import com.github.serezhka.airplay.client.cast.MirrorCaster;
 import com.github.serezhka.airplay.app.common.app.menu.SystemTrayMenu;
+import com.github.serezhka.airplay.app.common.control.LocalControlServer;
 import com.github.serezhka.airplay.app.common.dump.DumpConfig;
+import com.github.serezhka.airplay.app.common.lifecycle.ApplicationShutdown;
 import com.github.serezhka.airplay.server.AirPlayConfig;
 import com.github.serezhka.airplay.server.AirPlayServer;
 import com.github.serezhka.airplay.server.Playback;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -59,12 +62,28 @@ public class PlayerConfig {
     public SystemTrayMenu systemTrayMenu(
             ApplicationContext context,
             MirrorCaster mirrorCaster,
-            AirPlayConfig airPlayConfig) {
-        return new SystemTrayMenu(context, mirrorCaster, airPlayConfig.getServerName());
+            AirPlayConfig airPlayConfig,
+            Playback playback) {
+        return new SystemTrayMenu(context, mirrorCaster, airPlayConfig.getServerName(), playback);
     }
 
     @Bean
     public AirPlayServer airPlayServer(AirPlayConfig airPlayConfig, Playback playback) {
         return new AirPlayServer(airPlayConfig, playback);
+    }
+
+    @Bean
+    public ApplicationShutdown applicationShutdown(ApplicationContext context) {
+        return new ApplicationShutdown(context);
+    }
+
+    @Bean
+    @ConditionalOnProperty(value = "launcher.control.enabled", havingValue = "true")
+    public LocalControlServer localControlServer(
+            @Value("${launcher.control.port:0}") int port,
+            @Value("${launcher.control.token:}") String token,
+            ApplicationShutdown applicationShutdown,
+            Playback playback) {
+        return new LocalControlServer(port, token, applicationShutdown, playback);
     }
 }
