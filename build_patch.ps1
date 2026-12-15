@@ -27,6 +27,14 @@ function Resolve-JavaHome {
 }
 
 $javaHome = Resolve-JavaHome
+# Native AWT menu fonts: the bundled JRE ships a fontconfig.properties with a
+# Chinese-capable fallback chain; apply the same file when building against an
+# external JDK (CI) so the native menu font test checks the shipped config.
+$fontConfigSource = Join-Path $root 'packaging\jre-fontconfig.properties'
+$fontConfigDir = Join-Path $javaHome 'conf\fonts'
+if ((Test-Path -LiteralPath $fontConfigSource) -and (Test-Path -LiteralPath $fontConfigDir)) {
+    Copy-Item -LiteralPath $fontConfigSource -Destination (Join-Path $fontConfigDir 'fontconfig.properties') -Force
+}
 $javaBin = Join-Path $javaHome 'bin'
 $java = Join-Path $javaBin 'java.exe'
 $javac = Join-Path $javaBin 'javac.exe'
