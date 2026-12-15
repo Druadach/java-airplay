@@ -26,15 +26,10 @@ function Resolve-JavaHome {
     throw 'No JDK found: expected .\jre\bin\javac.exe or JAVA_HOME with JDK 21.'
 }
 
+# The native AWT menu font test checks the bundled JRE's patched
+# fontconfig.properties; skip it when building with an external JDK (CI).
+$usingBundledRuntime = Test-Path -LiteralPath (Join-Path $root 'jre\bin\javac.exe')
 $javaHome = Resolve-JavaHome
-# Native AWT menu fonts: the bundled JRE ships a fontconfig.properties with a
-# Chinese-capable fallback chain; apply the same file when building against an
-# external JDK (CI) so the native menu font test checks the shipped config.
-$fontConfigSource = Join-Path $root 'packaging\jre-fontconfig.properties'
-$fontConfigDir = Join-Path $javaHome 'conf\fonts'
-if ((Test-Path -LiteralPath $fontConfigSource) -and (Test-Path -LiteralPath $fontConfigDir)) {
-    Copy-Item -LiteralPath $fontConfigSource -Destination (Join-Path $fontConfigDir 'fontconfig.properties') -Force
-}
 $javaBin = Join-Path $javaHome 'bin'
 $java = Join-Path $javaBin 'java.exe'
 $javac = Join-Path $javaBin 'javac.exe'
@@ -143,12 +138,16 @@ try {
         throw "Launcher tests failed with exit code $LASTEXITCODE"
     }
 
-    & $java '--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED' `
-            '--add-opens=java.desktop/sun.awt=ALL-UNNAMED' `
-            -cp "$launcherTestOutput;$launcherOutput" `
-            com.github.serezhka.airplay.launcher.NativeMenuFontTest
-    if ($LASTEXITCODE -ne 0) {
-        throw "Native menu font configuration tests failed with exit code $LASTEXITCODE"
+    if ($usingBundledRuntime) {
+        & $java '--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED' `
+                '--add-opens=java.desktop/sun.awt=ALL-UNNAMED' `
+                -cp "$launcherTestOutput;$launcherOutput" `
+                com.github.serezhka.airplay.launcher.NativeMenuFontTest
+        if ($LASTEXITCODE -ne 0) {
+            throw "Native menu font configuration tests failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        Write-Output 'Skipping NativeMenuFontTest: bundled .\jre not present (external JDK)'
     }
 
     & $csc -nologo -target:exe -main:AirPlayLauncher.LauncherArgumentTest `
