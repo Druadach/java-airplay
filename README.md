@@ -33,14 +33,14 @@ Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (
 
 ---
 
-## Download
-
-Build outputs are produced by `packaging/package.ps1`:
+## Download (v1.3.0)
 
 | File | Type | Description |
 | --- | --- | --- |
-| `AirPlayReceiver_Setup_<version>.exe` | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
-| `AirPlayReceiver_Portable_<version>.zip` | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe |
+| [AirPlayReceiver_Setup_1.3.0.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Setup_1.3.0.exe) | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
+| [AirPlayReceiver_Portable_1.3.0.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Portable_1.3.0.zip) | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe. Also the asset used by the in-app updater from 1.3.0 onward |
+
+> **Upgrading from 1.2.x:** install manually. The 1.2.x in-app updater only accepts the old runtime file list (`java-airplay-server-fixed.jar`) and rejects this package.
 
 ---
 

@@ -33,14 +33,14 @@
 
 ---
 
-## 下载
-
-打包产物由 `packaging/package.ps1` 生成：
+## 下载（v1.3.0）
 
 | 文件 | 类型 | 说明 |
 | --- | --- | --- |
-| `AirPlayReceiver_Setup_<version>.exe` | 安装版 | 向导式安装，创建开始菜单/桌面快捷方式，可在“设置 → 应用”卸载；安装目录授予普通用户写权限 |
-| `AirPlayReceiver_Portable_<version>.zip` | 便携版 | 解压到任意目录，双击 `AirPlayReceiver.exe`；配置保存在同目录 `application.properties` |
+| [AirPlayReceiver_Setup_1.3.0.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Setup_1.3.0.exe) | 安装版 | 向导式安装，创建开始菜单/桌面快捷方式，可在“设置 → 应用”卸载；安装目录授予普通用户写权限 |
+| [AirPlayReceiver_Portable_1.3.0.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Portable_1.3.0.zip) | 便携版 | 解压到任意目录，双击 `AirPlayReceiver.exe`；配置保存在同目录 `application.properties`。1.3.0 起应用内自动更新也使用该包 |
+
+> **从 1.2.x 升级：** 请手动下载安装。1.2.x 自带更新器只识别旧的运行文件清单（`java-airplay-server-fixed.jar`），会拒绝本版本安装包。
 
 ---
 
