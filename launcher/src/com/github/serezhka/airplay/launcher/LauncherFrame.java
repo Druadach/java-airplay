@@ -1087,7 +1087,7 @@ final class LauncherFrame extends JFrame implements LauncherTray.Actions {
         }
         autoSaveTimer.stop();
         try {
-            processManager.stopAsync().get(6, java.util.concurrent.TimeUnit.SECONDS);
+            processManager.stopAsync().get(12, java.util.concurrent.TimeUnit.SECONDS);
         } catch (Exception ignored) {
             // The process manager already applies graceful and forced stop timeouts.
         } finally {
@@ -1177,7 +1177,7 @@ final class LauncherFrame extends JFrame implements LauncherTray.Actions {
         boolean changing = serviceActionPending || snapshot.state() == ServerProcessManager.State.STARTING
                 || snapshot.state() == ServerProcessManager.State.STOPPING;
         startButton.setEnabled(!active && !changing && !autoStartUpdating);
-        stopButton.setEnabled(active && !changing);
+        stopButton.setEnabled(active && !serviceActionPending && snapshot.pid() > 0);
         restartButton.setEnabled(active && !changing && !autoStartUpdating);
         boolean fullscreenControl = snapshot.controlConnected() && snapshot.fullscreenAvailable();
         fullscreenButton.setEnabled(fullscreenControl && !snapshot.fullscreen());

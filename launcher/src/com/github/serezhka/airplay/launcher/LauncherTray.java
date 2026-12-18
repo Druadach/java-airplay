@@ -118,7 +118,7 @@ final class LauncherTray implements AutoCloseable {
 
     void update(ServerProcessManager.Snapshot snapshot) {
         this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
-        boolean changing = snapshot.state() == ServerProcessManager.State.STARTING
+        boolean changing = (snapshot.state() == ServerProcessManager.State.STARTING && snapshot.pid() == 0)
                 || snapshot.state() == ServerProcessManager.State.STOPPING;
         Labels labels = labels(language, snapshot);
         serviceItem.setLabel(canStartService() ? labels.start() : labels.stop());

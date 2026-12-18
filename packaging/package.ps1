@@ -51,13 +51,43 @@ foreach ($file in @('java-airplay-gstreamer.jar', 'java-airplay-ffmpeg.jar', 'ja
     }
 }
 
-& $csc -nologo -target:winexe -optimize+ `
+$manifest = Get-Content -LiteralPath (Join-Path $root 'build\windows-jars.json') -Raw | ConvertFrom-Json
+if ($manifest.version -cne $version) { throw 'Rebuild jars for the current VERSION' }
+foreach ($backend in @('gstreamer', 'ffmpeg', 'launcher')) {
+    $name = "java-airplay-$backend.jar"
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $name)).Hash -ne $manifest.jars.$name) {
+        throw "Rebuild required: $name does not match the tested build"
+    }
+}
+
+& $csc -nologo -codepage:65001 -utf8output -target:winexe -optimize+ `
         "-out:$(Join-Path $stage 'AirPlayReceiver.exe')" `
         "-win32icon:$(Join-Path $packagingRoot 'airplay.ico')" `
         (Join-Path $packagingRoot 'AirPlayReceiver.cs')
 if ($LASTEXITCODE -ne 0) {
     throw "Native launcher compilation failed with exit code $LASTEXITCODE"
 }
+
+$stageJava = Join-Path $stage 'jre\bin\java.exe'
+$launcher = Join-Path $stage 'java-airplay-launcher.jar'
+$javacTool = Join-Path $javaHome 'bin\javac.exe'
+if (-not (Test-Path -LiteralPath $javacTool) -and $env:JAVA_HOME) {
+    $javacTool = Join-Path $env:JAVA_HOME 'bin\javac.exe'
+}
+if (-not (Test-Path -LiteralPath $javacTool)) {
+    throw 'A JDK (javac.exe) is required to compile NativeMenuFontTest.'
+}
+& $stageJava '-Djava.awt.headless=true' -jar $launcher --validate --stage "--base-dir=$stage" "--expected-version=$version"
+if ($LASTEXITCODE -ne 0) { throw 'Staged application validation failed' }
+
+$fontTest = Join-Path $root 'launcher\test\com\github\serezhka\airplay\launcher\NativeMenuFontTest.java'
+$fontClasses = Join-Path $root 'build\font-test'
+[void][IO.Directory]::CreateDirectory($fontClasses)
+& $javacTool --release 17 -encoding UTF-8 -cp $launcher -d $fontClasses $fontTest
+if ($LASTEXITCODE -ne 0) { throw 'Font test compilation failed' }
+& $stageJava '--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED' '--add-opens=java.desktop/sun.awt=ALL-UNNAMED' `
+        -cp "$fontClasses;$launcher" com.github.serezhka.airplay.launcher.NativeMenuFontTest
+if ($LASTEXITCODE -ne 0) { throw 'Staged runtime font test failed' }
 
 if (-not $SkipInstaller) {
     $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
@@ -105,5 +135,7 @@ if (-not $SkipPortable) {
     if ($LASTEXITCODE -ne 0) {
         throw 'Portable zip is not readable by java.util.zip; rebuild with -mcu=on'
     }
+    & $stageJava '-Djava.awt.headless=true' -jar $launcher --validate "--base-dir=$stage" "--archive=$portableZip"
+    if ($LASTEXITCODE -ne 0) { throw 'Portable update extraction failed' }
     Write-Output "Created $portableZip"
 }

@@ -7,6 +7,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class FfmpegPlayerApp {
 
     public static void main(String[] args) {
+        if (PlayerApp.validate(args, com.github.serezhka.airplay.app.ffmpeg.FFmpegPlayer.class,
+                org.bytedeco.javacv.FFmpegFrameGrabber.class)) {
+            return;
+        }
         PlayerApp.launch(FfmpegPlayerApp.class, args);
     }
 }

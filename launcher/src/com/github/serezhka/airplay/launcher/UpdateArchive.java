@@ -172,13 +172,84 @@ final class UpdateArchive {
                 throw invalidPackage();
             }
         }
-        for (String serverName : List.of("java-airplay-gstreamer.jar", "java-airplay-ffmpeg.jar")) {
-            try (JarFile server = new JarFile(payload.resolve(serverName).toFile())) {
-                if (server.getManifest() == null) {
+        validateServers(payload, version);
+    }
+
+    static void validateServers(Path directory, AppVersion version) throws IOException {
+        String expected = version.toString().replaceFirst("^[vV]", "");
+        for (String backend : List.of("gstreamer", "ffmpeg")) {
+            try (JarFile jar = new JarFile(directory.resolve("java-airplay-" + backend + ".jar").toFile())) {
+                boolean gst = backend.equals("gstreamer");
+                String start = "com.github.serezhka.airplay.app." + backend + ".app."
+                        + (gst ? "GstreamerPlayerApp" : "FfmpegPlayerApp");
+                String main = "org.springframework.boot.loader.launch.JarLauncher";
+                if (jar.getManifest() == null) {
+                    throw invalidPackage();
+                }
+                var attributes = jar.getManifest().getMainAttributes();
+                if (!start.equals(attributes.getValue("Start-Class"))
+                        || !main.equals(attributes.getValue("Main-Class"))
+                        || !expected.equals(attributes.getValue("Implementation-Version"))) {
+                    throw invalidPackage();
+                }
+                requireClass(jar, main.replace('.', '/') + ".class");
+                requireClass(jar, "BOOT-INF/classes/" + start.replace('.', '/') + ".class");
+                Set<String> libraries = indexedLibraries(jar);
+                for (String module : List.of("common", "server", "client", "protocol")) {
+                    if (!libraries.contains(module + "-" + expected + ".jar")) {
+                        throw invalidPackage();
+                    }
+                }
+                List<String> required = new ArrayList<>(List.of("spring-boot-[0-9].*", "jna-[0-9].*"));
+                required.addAll(gst ? List.of("gst1-java-core-.*", "gst1-java-swing-.*")
+                        : List.of("javacv-[0-9].*", "ffmpeg-[0-9].*-windows-x86_64.jar",
+                                "javacpp-[0-9].*-windows-x86_64.jar"));
+                for (String pattern : required) {
+                    if (libraries.stream().noneMatch(name -> name.matches(pattern))) {
+                        throw invalidPackage();
+                    }
+                }
+            }
+        }
+    }
+
+    private static void requireClass(JarFile jar, String name) throws IOException {
+        ZipEntry entry = jar.getEntry(name);
+        if (entry == null || entry.getSize() < 8) {
+            throw invalidPackage();
+        }
+        try (var input = new java.io.DataInputStream(jar.getInputStream(entry))) {
+            if (input.readInt() != 0xCAFEBABE) {
+                throw invalidPackage();
+            }
+        }
+    }
+
+    private static Set<String> indexedLibraries(JarFile jar) throws IOException {
+        ZipEntry index = jar.getEntry("BOOT-INF/classpath.idx");
+        if (index == null || index.getSize() > 262144) {
+            throw invalidPackage();
+        }
+        Set<String> names = new HashSet<>();
+        try (InputStream input = jar.getInputStream(index)) {
+            for (String line : new String(input.readAllBytes(), StandardCharsets.UTF_8).lines().toList()) {
+                if (!line.startsWith("- \"BOOT-INF/lib/") || !line.endsWith(".jar\"")) {
+                    throw invalidPackage();
+                }
+                String path = line.substring(3, line.length() - 1);
+                ZipEntry library = jar.getEntry(path);
+                if (library == null || library.getMethod() != ZipEntry.STORED || library.getSize() < 22
+                        || !names.add(path.substring("BOOT-INF/lib/".length()))) {
                     throw invalidPackage();
                 }
             }
         }
+        if (jar.stream().map(ZipEntry::getName).anyMatch(path -> path.startsWith("BOOT-INF/lib/")
+                && path.endsWith(".jar") && !path.startsWith("BOOT-INF/lib/spring-boot-jarmode-tools-")
+                && !names.contains(path.substring("BOOT-INF/lib/".length())))) {
+            throw invalidPackage();
+        }
+        return names;
     }
 
     private static String readSmallEntry(JarFile jar, String name) throws IOException {

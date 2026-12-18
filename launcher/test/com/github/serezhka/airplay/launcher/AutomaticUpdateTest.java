@@ -41,6 +41,7 @@ final class AutomaticUpdateTest {
         stagingNeverOverwritesSettings();
         unsafeArchivesAreRejected();
         versionsAndProtocolsMustMatch();
+        brokenPlayersAreRejected();
         workspaceCleanupIsScoped();
         concurrentUpdateLaunchIsRejected();
         nativeHelperCanBeCancelledBeforeExit();
@@ -197,6 +198,24 @@ final class AutomaticUpdateTest {
         }
     }
 
+    private static void brokenPlayersAreRejected() throws Exception {
+        for (String fault : List.of("missing", "empty", "swapped", "version", "class", "library", "index", "compressed")) {
+            try (Fixture fixture = new Fixture()) {
+                Map<String, byte[]> files = packageFiles("1.2.3", "1");
+                String target = "AirPlay接收器/java-airplay-ffmpeg.jar";
+                switch (fault) {
+                    case "missing" -> files.remove(target);
+                    case "empty" -> files.put(target, jar(Map.of()));
+                    case "swapped" -> files.put(target, files.get("AirPlay接收器/java-airplay-gstreamer.jar"));
+                    default -> files.put(target, playerJar("ffmpeg", "1.2.3", fault));
+                }
+                expect(LauncherMessages.Key.ERROR_UPDATE_PACKAGE, () -> UpdateArchive.extract(
+                        archive(fixture.root, files), fixture.root.resolve("payload"), VERSION,
+                        new UpdateDownloader.Cancellation()));
+            }
+        }
+    }
+
     private static void workspaceCleanupIsScoped() throws Exception {
         try (Fixture fixture = new Fixture()) {
             Path unrelated = Files.createDirectory(fixture.root.resolve("keep"));
@@ -288,8 +307,9 @@ final class AutomaticUpdateTest {
         resources.put("com/github/serezhka/airplay/launcher/AirPlayLauncher.class", new byte[]{1});
         resources.put("updater/AirPlayUpdater.exe", new byte[]{'M', 'Z'});
         files.put("AirPlay接收器/java-airplay-launcher.jar", jar(resources));
-        files.put("AirPlay接收器/java-airplay-gstreamer.jar", jar(Map.of()));
-        files.put("AirPlay接收器/java-airplay-ffmpeg.jar", jar(Map.of()));
+        for (String backend : List.of("gstreamer", "ffmpeg")) {
+            files.put("AirPlay接收器/java-airplay-" + backend + ".jar", playerJar(backend, version, ""));
+        }
         for (String name : List.of("AirPlayReceiver.exe", "run_airplay_gui.bat", "run_airplay_server.bat",
                 "application.properties", "README.md")) {
             files.put("AirPlay接收器/" + name, ("new " + name).getBytes(StandardCharsets.UTF_8));
@@ -297,13 +317,60 @@ final class AutomaticUpdateTest {
         return files;
     }
 
+    private static byte[] playerJar(String backend, String version, String fault) throws IOException {
+        boolean gst = backend.equals("gstreamer");
+        String start = "com.github.serezhka.airplay.app." + backend + ".app."
+                + (gst ? "GstreamerPlayerApp" : "FfmpegPlayerApp");
+        String main = "org.springframework.boot.loader.launch.JarLauncher";
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        try (var input = AutomaticUpdateTest.class.getResourceAsStream("AutomaticUpdateTest.class")) {
+            byte[] fixture = input.readAllBytes();
+            entries.put(main.replace('.', '/') + ".class", fixture);
+            if (!fault.equals("class")) {
+                entries.put("BOOT-INF/classes/" + start.replace('.', '/') + ".class", fixture);
+            }
+        }
+        var libraries = new ArrayList<>(List.of("spring-boot-4", "jna-5", "server-" + version,
+                "common-" + version, "client-" + version, "protocol-" + version));
+        libraries.addAll(gst ? List.of("gst1-java-core-1", "gst1-java-swing-1")
+                : List.of("javacv-1", "ffmpeg-1", "javacpp-1", "ffmpeg-1-windows-x86_64", "javacpp-1-windows-x86_64"));
+        if (fault.equals("library")) {
+            libraries.remove(libraries.size() - 1);
+        }
+        StringBuilder index = new StringBuilder();
+        for (String name : libraries) {
+            String path = "BOOT-INF/lib/" + name + ".jar";
+            index.append("- \"").append(path).append("\"\n");
+            entries.put(path, jar(Map.of()));
+        }
+        if (fault.equals("index")) {
+            index.append("- \"BOOT-INF/lib/missing.jar\"\n");
+        }
+        entries.put("BOOT-INF/classpath.idx", index.toString().getBytes(StandardCharsets.UTF_8));
+        return jar(entries, Map.of("Main-Class", main, "Start-Class", start,
+                "Implementation-Version", fault.equals("version") ? "0.0.1" : version), !fault.equals("compressed"));
+    }
+
     private static byte[] jar(Map<String, byte[]> entries) throws IOException {
+        return jar(entries, Map.of(), false);
+    }
+
+    private static byte[] jar(Map<String, byte[]> entries, Map<String, String> attributes, boolean stored) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         Manifest manifest = new Manifest();
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.forEach(manifest.getMainAttributes()::putValue);
         try (JarOutputStream output = new JarOutputStream(bytes, manifest)) {
             for (var entry : entries.entrySet()) {
-                output.putNextEntry(new ZipEntry(entry.getKey()));
+                ZipEntry item = new ZipEntry(entry.getKey());
+                if (stored) {
+                    var crc = new java.util.zip.CRC32();
+                    crc.update(entry.getValue());
+                    item.setMethod(ZipEntry.STORED);
+                    item.setCrc(crc.getValue());
+                    item.setSize(entry.getValue().length);
+                }
+                output.putNextEntry(item);
                 output.write(entry.getValue());
                 output.closeEntry();
             }

@@ -37,7 +37,6 @@ import java.awt.Color;
 import java.awt.Component;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -63,7 +62,6 @@ public class GstPlayer implements Playback, FullscreenController {
     private final JFrame window;
     private final Component mirrorView;
     private final Runnable attachWindow;
-    private final boolean nativeFullscreen;
     private final boolean useD3d11;
 
     private final AppSrc h264Src;
@@ -96,7 +94,6 @@ public class GstPlayer implements Playback, FullscreenController {
     private int mirrorRevealWaits;
     private volatile Playback.Observer observer = Playback.Observer.NONE;
     private volatile double volumeLinear = 1.0;
-    private final CopyOnWriteArrayList<Consumer<Boolean>> fullscreenListeners = new CopyOnWriteArrayList<>();
 
     private AudioStreamInfo.CompressionType audioCompressionType;
 
@@ -121,7 +118,8 @@ public class GstPlayer implements Playback, FullscreenController {
         boolean useXimage = GstVideoSinkFactory.hasXimage();
         boolean forceAppsink = Boolean.parseBoolean(System.getProperty("airplay.gst.appsink", "false"))
                 || Boolean.parseBoolean(System.getenv().getOrDefault("AIRPLAY_GST_APPSINK", "false"));
-        nativeFullscreen = useD3d11 && !forceAppsink;
+        GstFullscreenWindow.setAvailable(!forceAppsink);
+        hls.setMirrorAvailable(!forceAppsink);
         String sinkLaunch;
         if (forceAppsink) {
             sinkLaunch = " ! fakesink name=sink sync=false async=false";
@@ -228,9 +226,6 @@ public class GstPlayer implements Playback, FullscreenController {
             attachWindow = () -> {
             };
         }
-        if (mirrorView != null) {
-            GstFullscreenWindow.addReattachAction(attachWindow);
-        }
     }
 
     @Override
@@ -286,7 +281,7 @@ public class GstPlayer implements Playback, FullscreenController {
         synchronized (videoLock) {
             if (mirrorView != null) {
                 GstFullscreenWindow.cutTo(mirrorView);
-                GstFullscreenWindow.onEdt(attachWindow);
+                attachWindow.run();
             }
             if (!h264Pipeline.isPlaying()) {
                 h264Pipeline.play();
@@ -305,7 +300,7 @@ public class GstPlayer implements Playback, FullscreenController {
         } else {
             GstFullscreenWindow.placeUnder(mirrorView);
         }
-        GstFullscreenWindow.onEdt(attachWindow);
+        attachWindow.run();
     }
 
     private void watchMirrorFrames(Element sink) {
@@ -571,7 +566,7 @@ public class GstPlayer implements Playback, FullscreenController {
     }
 
     boolean isFullscreenConfigured() {
-        return nativeFullscreen || window != null && window.isUndecorated() && !window.isResizable();
+        return window != null && isFullscreen();
     }
 
     @Override
@@ -582,19 +577,15 @@ public class GstPlayer implements Playback, FullscreenController {
     @Override
     public void setFullscreen(boolean fullscreen) {
         GstFullscreenWindow.setFullscreen(fullscreen);
-        for (Consumer<Boolean> listener : fullscreenListeners) {
-            try {
-                listener.accept(fullscreen);
-            } catch (Throwable exception) {
-                log.warn("Unable to notify a fullscreen listener", exception);
-            }
-        }
+    }
+
+    @Override
+    public FullscreenController.State state() {
+        return GstFullscreenWindow.state();
     }
 
     @Override
     public void addFullscreenListener(Consumer<Boolean> listener) {
-        Consumer<Boolean> checked = java.util.Objects.requireNonNull(listener, "listener");
-        fullscreenListeners.add(checked);
-        checked.accept(isFullscreen());
+        GstFullscreenWindow.addListener(listener);
     }
 }

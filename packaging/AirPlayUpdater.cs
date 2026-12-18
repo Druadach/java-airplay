@@ -82,10 +82,37 @@ namespace AirPlayLauncher.Update
             RequireOrdinaryPath(destination);
             if (Exists(destination))
                 throw new IOException("Refusing to overwrite a transaction path: " + destination);
-            if (Directory.Exists(source))
-                Directory.Move(source, destination);
-            else
-                File.Move(source, destination);
+            for (int attempt = 0; attempt < MoveRetryAttempts; attempt++)
+            {
+                try
+                {
+                    if (Directory.Exists(source))
+                        Directory.Move(source, destination);
+                    else
+                        File.Move(source, destination);
+                    return;
+                }
+                catch (Exception failure)
+                {
+                    if (attempt + 1 >= MoveRetryAttempts || !IsTransientMoveFailure(failure))
+                        throw;
+                    Thread.Sleep(MoveRetryDelayMilliseconds);
+                }
+            }
+        }
+
+        private const int MoveRetryAttempts = 30;
+        private const int MoveRetryDelayMilliseconds = 100;
+
+        private static bool IsTransientMoveFailure(Exception failure)
+        {
+            const int AccessDenied = unchecked((int)0x80070005);
+            const int SharingViolation = unchecked((int)0x80070020);
+            const int LockViolation = unchecked((int)0x80070021);
+            if (failure is UnauthorizedAccessException)
+                return true;
+            return failure is IOException && (failure.HResult == AccessDenied
+                    || failure.HResult == SharingViolation || failure.HResult == LockViolation);
         }
 
         internal static void WriteMarker(string target, string token)

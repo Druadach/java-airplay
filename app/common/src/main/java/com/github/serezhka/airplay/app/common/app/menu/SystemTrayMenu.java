@@ -7,14 +7,11 @@ import com.github.serezhka.airplay.client.cast.MirrorCaster;
 import com.github.serezhka.airplay.client.discovery.ServiceDiscovery;
 import com.github.serezhka.airplay.app.common.display.FullscreenController;
 import com.github.serezhka.airplay.app.common.lifecycle.ApplicationShutdown;
-import com.github.serezhka.airplay.server.Playback;
 import dorkbox.systemTray.Checkbox;
 import dorkbox.systemTray.MenuItem;
 import dorkbox.systemTray.Separator;
 import dorkbox.systemTray.SystemTray;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.SpringApplication;
-import org.springframework.context.ApplicationContext;
 
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
@@ -49,7 +46,7 @@ public class SystemTrayMenu {
      */
     static final String DONATE_URL_DEFAULT = "https://donate.stripe.com/7sYdR907A5yV1BYgYy7EQ05";
 
-    private final ApplicationContext context;
+    private final ApplicationShutdown shutdown;
     private final MirrorCaster mirrorCaster;
     private final boolean castEnabled;
     private final LocalReceiverFilter localFilter;
@@ -72,18 +69,10 @@ public class SystemTrayMenu {
     private final AtomicReference<CastDeviceMenu.DeviceState> deviceState =
             new AtomicReference<>(CastDeviceMenu.DeviceState.IDLE);
     private final AtomicBoolean rebuildScheduled = new AtomicBoolean();
-    private final AtomicBoolean quitStarted = new AtomicBoolean();
 
-    public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster) {
-        this(context, mirrorCaster, null, null);
-    }
-
-    public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster, String serverName) {
-        this(context, mirrorCaster, serverName, null);
-    }
-
-    public SystemTrayMenu(ApplicationContext context, MirrorCaster mirrorCaster, String serverName, Playback playback) {
-        this.context = context;
+    public SystemTrayMenu(ApplicationShutdown shutdown, MirrorCaster mirrorCaster,
+                          String serverName, FullscreenController fullscreenController) {
+        this.shutdown = shutdown;
         this.mirrorCaster = mirrorCaster;
         this.castEnabled = mirrorCaster.isCastMediaEnabled();
         this.localFilter = new LocalReceiverFilter(serverName);
@@ -104,7 +93,7 @@ public class SystemTrayMenu {
                 systemTray,
                 device -> castExecutor.execute(() -> onDeviceClick(device)));
 
-        if (playback instanceof FullscreenController fullscreenController) {
+        if (fullscreenController != null) {
             Checkbox fullscreenItem = new Checkbox("Fullscreen");
             fullscreenItem.setChecked(fullscreenController.isFullscreen());
             fullscreenItem.setCallback(event -> {
@@ -113,12 +102,16 @@ public class SystemTrayMenu {
                     fullscreenController.setFullscreen(target);
                     log.info("Fullscreen mode changed to {}", target);
                 } catch (Throwable exception) {
-                    fullscreenItem.setChecked(fullscreenController.isFullscreen());
+                    SwingUtilities.invokeLater(() -> fullscreenItem.setChecked(fullscreenController.isFullscreen()));
                     log.error("Unable to change fullscreen mode", exception);
                 }
             });
             fullscreenController.addFullscreenListener(fullscreen -> {
-                Runnable update = () -> fullscreenItem.setChecked(fullscreen);
+                Runnable update = () -> {
+                    var state = fullscreenController.state();
+                    fullscreenItem.setEnabled(state.available());
+                    fullscreenItem.setChecked(state.fullscreen());
+                };
                 if (SwingUtilities.isEventDispatchThread()) {
                     update.run();
                 } else {
@@ -284,20 +277,11 @@ public class SystemTrayMenu {
 
     private void exitApp() {
         log.info("Exit requested — shutting down receiver");
-        ApplicationShutdown.quitAsync(
-                quitStarted,
-                this::cleanupForExit,
-                () -> SpringApplication.exit(context, () -> 0),
-                System::exit,
-                code -> Runtime.getRuntime().halt(code),
-                ApplicationShutdown.DEFAULT_TIMEOUT_MILLIS);
+        shutdown.request("tray");
     }
 
-    private void cleanupForExit() {
-        try {
-            mirrorCaster.close();
-        } catch (Exception ignored) {
-        }
+    @jakarta.annotation.PreDestroy
+    void cleanupForExit() {
         castExecutor.shutdownNow();
         uiDebounce.shutdownNow();
         if (systemTray != null) {

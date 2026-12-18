@@ -31,7 +31,31 @@ final class ControlClient {
     }
 
     boolean setFullscreen(int port, String token, boolean fullscreen) throws IOException {
-        String[] fields = fields(request(port, token + "\tFULLSCREEN\t" + fullscreen));
+        String[] fields;
+        try {
+            fields = fields(request(port, token + "\tFULLSCREEN\t" + fullscreen));
+        } catch (java.net.SocketTimeoutException timeout) {
+            long deadline = System.nanoTime() + 1_500_000_000L;
+            while (true) {
+                try {
+                    Status actual = status(port, token);
+                    if (actual.fullscreenAvailable() && actual.fullscreen() == fullscreen) {
+                        return fullscreen;
+                    }
+                } catch (IOException ignored) {
+                    // Keep polling until the grace period ends.
+                }
+                if (System.nanoTime() >= deadline) {
+                    throw timeout;
+                }
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw timeout;
+                }
+            }
+        }
         if (fields.length != 3 || !"OK".equals(fields[0]) || !"FULLSCREEN".equals(fields[1])) {
             throw new LauncherIOException(LauncherMessages.Key.ERROR_INVALID_FULLSCREEN_RESPONSE);
         }
@@ -51,7 +75,7 @@ final class ControlClient {
         }
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("127.0.0.1", port), CONNECT_TIMEOUT_MILLIS);
-            socket.setSoTimeout(READ_TIMEOUT_MILLIS);
+            socket.setSoTimeout(request.contains("\tFULLSCREEN\t") ? 2_500 : READ_TIMEOUT_MILLIS);
             try (BufferedWriter writer = new BufferedWriter(
                          new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
                  BufferedReader reader = new BufferedReader(
@@ -62,6 +86,9 @@ final class ControlClient {
                 String response = reader.readLine();
                 if (response == null || response.length() > MAX_RESPONSE_LENGTH) {
                     throw new LauncherIOException(LauncherMessages.Key.ERROR_MISSING_CONTROL_RESPONSE);
+                }
+                if ("ERR\tTIMEOUT".equals(response)) {
+                    throw new java.net.SocketTimeoutException("Display change timed out");
                 }
                 if (response.startsWith("ERR\t")) {
                     throw new LauncherIOException(

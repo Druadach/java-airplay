@@ -7,6 +7,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class GstreamerPlayerApp {
 
     public static void main(String[] args) {
+        if (PlayerApp.validate(args, com.github.serezhka.airplay.app.gstreamer.GstPlayer.class,
+                org.freedesktop.gstreamer.Gst.class)) {
+            return;
+        }
         PlayerApp.launch(GstreamerPlayerApp.class, args);
     }
 }

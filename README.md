@@ -14,7 +14,33 @@ Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (
 
 ---
 
-## What's new in v1.3.0
+## What's new in v1.3.1
+
+- **Fullscreen & window stability**:
+  - Keep a single undecorated window and `Canvas` peer across fullscreen/windowed switches (no `dispose()` / D3D11 swapchain recreation); all display state changes are serialized on the EDT with an immutable snapshot and bounded IPC timeouts.
+  - Custom flat window title bar with crisp painted Minimize, Maximize (fullscreen, plus title-bar double-click), and Close (hides immediately and triggers graceful server shutdown) buttons; clear frozen handoff frames on mode switch and skip desktop capture in windowed mode.
+  - Generation-scoped HLS video output registration and teardown so retired items never bind stale handles to a new sink; decoupling `FullscreenController` from `Playback` keeps fullscreen control available even when dump recording is enabled.
+- **Configuration & Unicode**:
+  - Launcher writes non-ASCII settings (e.g. Chinese / emoji server names) as `\uXXXX` escapes compatible with Spring Boot's ISO-8859-1 properties parser, strips UTF-8 BOMs, aligns boolean/enum validation, and preserves legacy-key fallback (`ExternalPlayerSettings`) even when launched directly via `run_airplay_server.bat`.
+- **Reliability & lifecycle**:
+  - Single-instance launcher lock per installation directory (second launch raises the existing window); dynamic control-port handshake (`AIRPLAY_CONTROL_PORT=`), 45 s startup timeout, stoppable `STARTING` state, bounded `ControlServer` bind, and unified `ApplicationShutdown` coordination.
+  - Stricter update/package verification (`Start-Class`, `Implementation-Version`, entry bytecode, `BOOT-INF/classpath.idx`, `--validate-player`, SHA-256 manifest, Gradle `windowsBootJar` dependency filtering), plus transient directory-move retry in `AirPlayUpdater.exe` for reliable rollback on Windows.
+
+## Download (v1.3.1)
+
+| File | Type | Description |
+| --- | --- | --- |
+| [AirPlayReceiver_Setup_1.3.1.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Setup_1.3.1.exe) | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
+| [AirPlayReceiver_Portable_1.3.1.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Portable_1.3.1.zip) | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe. Also the asset used by the in-app updater from 1.3.0 onward |
+
+> **Upgrading from 1.3.0:** click **Check for Updates** in the launcher to update automatically.
+>
+> **Upgrading from 1.2.x:** install manually. The 1.2.x in-app updater only accepts the old runtime file list (`java-airplay-server-fixed.jar`) and rejects this package.
+
+---
+
+<details>
+<summary>What's new in v1.3.0</summary>
 
 - **Rebased onto upstream 1.1.x** (includes the 1.1.0/1.1.1 work and PR #31 `fix/live-audio-lifecycle`):
   - Live audio RTP reorder buffer (~40 ms), sequence wrap-around handling, FLUSH / RECORD RTP-Info, larger UDP receive buffers.
@@ -31,16 +57,7 @@ Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (
   - Bundled JRE 21 and GStreamer runtime, no system dependencies.
 - **Configuration keys renamed** to upstream names: `airplay.serverName` → `airplay.server-name`, `player.gstreamer.fullscreen` → `airplay.fullscreen`. Existing files are migrated automatically on save; old `vlc` / `h264-dump` player values fall back to `gstreamer`.
 
----
-
-## Download (v1.3.0)
-
-| File | Type | Description |
-| --- | --- | --- |
-| [AirPlayReceiver_Setup_1.3.0.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Setup_1.3.0.exe) | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
-| [AirPlayReceiver_Portable_1.3.0.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.0/AirPlayReceiver_Portable_1.3.0.zip) | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe. Also the asset used by the in-app updater from 1.3.0 onward |
-
-> **Upgrading from 1.2.x:** install manually. The 1.2.x in-app updater only accepts the old runtime file list (`java-airplay-server-fixed.jar`) and rejects this package.
+</details>
 
 ---
 

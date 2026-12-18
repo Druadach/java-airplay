@@ -25,12 +25,8 @@ public final class LauncherMessages {
         VIDEO_EXPERIMENTAL_HINT,
         PLAYER_GSTREAMER,
         PLAYER_FFMPEG,
-        PLAYER_VLC,
-        PLAYER_H264_DUMP,
         PLAYER_GSTREAMER_HINT,
         PLAYER_FFMPEG_HINT,
-        PLAYER_VLC_HINT,
-        PLAYER_H264_DUMP_HINT,
         PLAYER_CHECKING,
         PLAYER_AVAILABLE,
         PLAYER_MISSING,
@@ -151,6 +147,8 @@ public final class LauncherMessages {
         VALIDATION_INSTALLATION_NOT_FOUND,
         VALIDATION_INVALID_INSTALLATION,
         VALIDATION_FAILED,
+        ERROR_START_TIMEOUT,
+        CONFIG_BOOLEAN_REQUIRED,
         CONFIG_INTEGER_REQUIRED,
         VALIDATION_SERVER_NAME,
         VALIDATION_SERVER_PORT,
@@ -260,18 +258,14 @@ public final class LauncherMessages {
         messages.put(Key.VIDEO_EXPERIMENTAL_HINT, "已验证的最高规格为 4K / 60 帧。当前设置超出此范围，不保证能够正常投屏。");
         messages.put(Key.PLAYER_GSTREAMER, "内置播放器（推荐）");
         messages.put(Key.PLAYER_FFMPEG, "FFplay（需另行安装）");
-        messages.put(Key.PLAYER_VLC, "VLC（需另行安装）");
-        messages.put(Key.PLAYER_H264_DUMP, "保存视频数据（调试）");
         messages.put(Key.PLAYER_GSTREAMER_HINT, "使用内置 GStreamer 播放音视频，无需另行安装；支持窗口与全屏实时切换。");
-        messages.put(Key.PLAYER_FFMPEG_HINT, "FFmpeg 播放器，需要 ffplay.exe（随包提供）。音频由 FFmpeg 内置解码播放，视频按全屏设置启动。");
-        messages.put(Key.PLAYER_VLC_HINT, "使用外部 VLC 播放视频，需要安装 vlc.exe 并加入系统 PATH。");
-        messages.put(Key.PLAYER_H264_DUMP_HINT, "将原始视频数据写入程序目录下的 dump.h264，不显示播放窗口；仅供调试，不是常规录像功能。");
+        messages.put(Key.PLAYER_FFMPEG_HINT, "FFmpeg 播放器，需要 ffplay.exe（请另行安装，放在程序目录或加入 PATH）。音频由 FFmpeg 内置解码播放，视频按全屏设置启动。");
         messages.put(Key.PLAYER_CHECKING, "正在检查 {0}…");
         messages.put(Key.PLAYER_AVAILABLE, "已找到 {0}");
         messages.put(Key.PLAYER_MISSING, "未找到 {0}。请安装并加入系统 PATH 后重新打开程序，或选择“内置播放器（推荐）”。");
         messages.put(Key.PLAYER_CHECK_FAILED, "无法检查播放器：{0}");
         messages.put(Key.START_FULLSCREEN, "投屏时默认全屏");
-        messages.put(Key.START_FULLSCREEN_HINT, "仅设置内置播放器的初始显示方式，不会让程序主窗口全屏。投屏过程中仍可用 F11 / Esc 切换。");
+        messages.put(Key.START_FULLSCREEN_HINT, "仅设置内置播放器的初始显示方式，不会让程序主窗口全屏。GStreamer 投屏时可用 F11 / Esc 切换。");
         messages.put(Key.AUTO_START_LABEL, "开机自动启动");
         messages.put(Key.AUTO_START_HINT, "登录 Windows 后自动打开本程序。要同时开启投屏接收，请勾选“打开程序后自动接收投屏”。");
         messages.put(Key.AUTO_START_AND_RUN, "打开程序后自动接收投屏");
@@ -388,6 +382,8 @@ public final class LauncherMessages {
                 "找不到 java-airplay-gstreamer.jar / java-airplay-ffmpeg.jar 和 jre 目录，请使用 --base-dir 指定安装目录");
         messages.put(Key.VALIDATION_INVALID_INSTALLATION, "无效的安装目录: {0}");
         messages.put(Key.VALIDATION_FAILED, "启动器验证失败: {0}");
+        messages.put(Key.ERROR_START_TIMEOUT, "服务在 {0} 秒内未就绪，已停止。请检查服务日志。");
+        messages.put(Key.CONFIG_BOOLEAN_REQUIRED, "{0} 必须是布尔值");
         messages.put(Key.CONFIG_INTEGER_REQUIRED, "{0} 必须是整数");
         messages.put(Key.VALIDATION_SERVER_NAME, "投屏名称长度必须为 1 到 64 个字符");
         messages.put(Key.VALIDATION_SERVER_PORT, "服务端口范围为 1 到 65535");
@@ -455,18 +451,14 @@ public final class LauncherMessages {
         messages.put(Key.VIDEO_EXPERIMENTAL_HINT, "The highest tested setting is 4K / 60 fps. Higher settings may not work with your device.");
         messages.put(Key.PLAYER_GSTREAMER, "Built-in player (recommended)");
         messages.put(Key.PLAYER_FFMPEG, "FFplay (install separately)");
-        messages.put(Key.PLAYER_VLC, "VLC (install separately)");
-        messages.put(Key.PLAYER_H264_DUMP, "Save raw video (debug)");
         messages.put(Key.PLAYER_GSTREAMER_HINT, "Uses bundled GStreamer for audio and video, with no extra installation. Switch between windowed and fullscreen playback at any time.");
-        messages.put(Key.PLAYER_FFMPEG_HINT, "The FFmpeg player. Requires ffplay.exe (bundled). Audio is decoded inside FFmpeg; video follows the fullscreen setting.");
-        messages.put(Key.PLAYER_VLC_HINT, "Uses an external VLC installation for video playback. Requires vlc.exe on the system PATH.");
-        messages.put(Key.PLAYER_H264_DUMP_HINT, "Writes raw video data to dump.h264 in the application directory without a playback window. For debugging, not normal recording.");
+        messages.put(Key.PLAYER_FFMPEG_HINT, "The FFmpeg player. Install ffplay.exe separately in the application folder or on PATH. Audio is decoded inside FFmpeg; video follows the fullscreen setting.");
         messages.put(Key.PLAYER_CHECKING, "Checking for {0}…");
         messages.put(Key.PLAYER_AVAILABLE, "Found {0}");
         messages.put(Key.PLAYER_MISSING, "Cannot find {0}. Install it on the system PATH and reopen the app, or select Built-in player (recommended).");
         messages.put(Key.PLAYER_CHECK_FAILED, "Cannot check the player: {0}");
         messages.put(Key.START_FULLSCREEN, "Start AirPlay in fullscreen");
-        messages.put(Key.START_FULLSCREEN_HINT, "Sets the initial display mode of the built-in player, not the main app window. You can still use F11 / Esc during playback.");
+        messages.put(Key.START_FULLSCREEN_HINT, "Sets the initial display mode of the built-in player, not the main app window. GStreamer supports F11 / Esc during playback.");
         messages.put(Key.AUTO_START_LABEL, "Start with Windows");
         messages.put(Key.AUTO_START_HINT, "Opens this app when you sign in to Windows. Enable automatic reception separately to make this PC ready for AirPlay.");
         messages.put(Key.AUTO_START_AND_RUN, "Receive AirPlay when the app opens");
@@ -580,6 +572,8 @@ public final class LauncherMessages {
                 "Could not find java-airplay-gstreamer.jar / java-airplay-ffmpeg.jar and the jre directory; specify the installation with --base-dir");
         messages.put(Key.VALIDATION_INVALID_INSTALLATION, "Invalid installation directory: {0}");
         messages.put(Key.VALIDATION_FAILED, "Launcher validation failed: {0}");
+        messages.put(Key.ERROR_START_TIMEOUT, "Service stopped after waiting {0} seconds for startup. Check the service log.");
+        messages.put(Key.CONFIG_BOOLEAN_REQUIRED, "{0} must be a boolean");
         messages.put(Key.CONFIG_INTEGER_REQUIRED, "{0} must be an integer");
         messages.put(Key.VALIDATION_SERVER_NAME, "AirPlay name must contain 1 to 64 characters");
         messages.put(Key.VALIDATION_SERVER_PORT, "Server port must be between 1 and 65535");

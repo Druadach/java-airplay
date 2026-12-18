@@ -41,7 +41,7 @@ Inno Setup 未装时：`winget install --id JRSoftware.InnoSetup -e`
 
 ## 版本号
 
-版本号统一由仓库根目录的 `VERSION` 指定（当前为 `1.3.0`，不加 `v` 前缀）。
+版本号统一由仓库根目录的 `VERSION` 指定（不加 `v` 前缀）。
 `build_patch.ps1` 将它复制为启动器内的 `airplay-version.txt`，“关于”和 GitHub 更新检查读取这个资源；`installer.iss` 也直接读取同一个 `VERSION`，安装包文件名随之更新。
 
 发布前先修改 `VERSION`，重新构建并将新的启动器 JAR 同步到 `stage`，再生成安装包和便携包。GitHub Release 使用对应的 `vX.Y.Z` 标签并标记为正式版。

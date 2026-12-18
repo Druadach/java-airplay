@@ -16,7 +16,7 @@ import java.util.function.IntSupplier;
  * Spring shutdown or cleanup blocks longer than {@link #DEFAULT_TIMEOUT_MILLIS}.
  */
 public final class ApplicationShutdown {
-    public static final long DEFAULT_TIMEOUT_MILLIS = 500;
+    public static final long DEFAULT_TIMEOUT_MILLIS = 5_000;
     private static final Logger log = LoggerFactory.getLogger(ApplicationShutdown.class);
 
     private final ApplicationContext applicationContext;
@@ -26,10 +26,10 @@ public final class ApplicationShutdown {
         this.applicationContext = Objects.requireNonNull(applicationContext, "applicationContext");
     }
 
-    public Thread request(Runnable cleanup) {
+    public Thread request(String reason) {
         return quitAsync(
                 quitStarted,
-                cleanup,
+                reason,
                 () -> SpringApplication.exit(applicationContext, () -> 0),
                 System::exit,
                 code -> Runtime.getRuntime().halt(code),
@@ -38,13 +38,13 @@ public final class ApplicationShutdown {
 
     public static Thread quitAsync(
             AtomicBoolean quitStarted,
-            Runnable cleanup,
+            String reason,
             IntSupplier applicationExit,
             IntConsumer processExit,
             IntConsumer forcedExit,
             long timeoutMillis) {
         Objects.requireNonNull(quitStarted, "quitStarted");
-        Objects.requireNonNull(cleanup, "cleanup");
+        Objects.requireNonNull(reason, "reason");
         Objects.requireNonNull(applicationExit, "applicationExit");
         Objects.requireNonNull(processExit, "processExit");
         Objects.requireNonNull(forcedExit, "forcedExit");
@@ -55,7 +55,8 @@ public final class ApplicationShutdown {
             return null;
         }
 
-        log.info("Application quit requested");
+        log.info("Application quit requested by {}", reason);
+        long start = System.nanoTime();
         CountDownLatch cleanupStart = new CountDownLatch(1);
 
         Thread shutdownThread = new Thread(() -> {
@@ -65,23 +66,19 @@ public final class ApplicationShutdown {
                 Thread.currentThread().interrupt();
             }
 
+            int code = 1;
             try {
-                cleanup.run();
-            } catch (Throwable exception) {
-                log.warn("Unable to run application shutdown cleanup", exception);
-            }
-
-            try {
-                applicationExit.getAsInt();
+                code = applicationExit.getAsInt();
             } catch (Throwable exception) {
                 log.error("Graceful application shutdown failed", exception);
             }
 
             try {
-                processExit.accept(0);
+                log.info("Spring shutdown finished in {} ms, exit code {}", (System.nanoTime() - start) / 1_000_000, code);
+                processExit.accept(code);
             } catch (Throwable exception) {
                 log.error("Normal process exit failed; forcing termination", exception);
-                forcedExit.accept(0);
+                forcedExit.accept(1);
             }
         }, "airplay-shutdown");
         shutdownThread.setDaemon(false);
@@ -97,7 +94,7 @@ public final class ApplicationShutdown {
 
             if (shutdownThread.isAlive()) {
                 log.warn("Graceful shutdown exceeded {} ms; forcing termination", timeoutMillis);
-                forcedExit.accept(0);
+                forcedExit.accept(124);
             }
         }, "airplay-shutdown-watchdog");
         watchdogThread.setDaemon(true);

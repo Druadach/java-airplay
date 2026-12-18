@@ -46,6 +46,9 @@ public final class LauncherCoreTest {
         editableNumericFieldsAcceptCustomValues();
         settingsValidationRejectsInvalidValues();
         configStorePreservesExternalContent();
+        configEncodingAndLegacyKeysRoundTrip();
+        oneLauncherPerInstallation();
+        serverStartupTimeoutAndExpectedStop();
         guiSavePreservesHiddenPort();
         languageLoadsBeforeInvalidSettings();
         startupUsesBundledRuntimeAndExplicitDirectory();
@@ -171,7 +174,7 @@ public final class LauncherCoreTest {
             String saved = Files.readString(path, StandardCharsets.UTF_8);
             assertContains(saved, "# retained comment", "comment");
             assertContains(saved, "custom.setting=keep-me", "unknown property");
-            assertContains(saved, "player.tray.enabled=true", "preserved service tray property");
+            assertContains(saved, "airplay.tray-enabled=true", "preserved service tray preference");
             assertContains(saved, "airplay.server-name=Living Room", "updated name");
             assertNotContains(saved, "airplay.serverName=", "legacy name key removed");
             assertContains(saved, "airplay.airtunesPort=7000", "updated service port");
@@ -184,7 +187,7 @@ public final class LauncherCoreTest {
             String languageOnly = Files.readString(path, StandardCharsets.UTF_8);
             assertContains(languageOnly, "# retained comment", "comment after language save");
             assertContains(languageOnly, "custom.setting=keep-me", "unknown property after language save");
-            assertContains(languageOnly, "player.tray.enabled=true", "tray property after language save");
+            assertContains(languageOnly, "airplay.tray-enabled=true", "tray property after language save");
             assertContains(languageOnly, "airplay.width=3840", "width after language save");
             assertContains(languageOnly, "airplay.height=2160", "height after language save");
             assertContains(languageOnly, "launcher.language=zh-CN", "language-only update");
@@ -260,7 +263,8 @@ public final class LauncherCoreTest {
             assertContains(PlayerOption.FFMPEG.hint(language), "FFmpeg",
                     "FFplay hint identifies the package: " + language);
             assertContains(PlayerOption.FFMPEG.hint(language), "ffplay",
-                    "debug mode explains its output: " + language);
+                    "FFmpeg requires an external executable: " + language);
+            assertContains(PlayerOption.FFMPEG.hint(language), "PATH", "ffplay installation hint");
         }
         assertEquals("gstreamer", PlayerOption.GSTREAMER.implementation(), "built-in player value unchanged");
         assertEquals("ffmpeg", PlayerOption.FFMPEG.implementation(), "FFplay setting value unchanged");
@@ -338,6 +342,208 @@ public final class LauncherCoreTest {
             JButton button = (JButton) component;
             if (button.getWidth() < button.getPreferredSize().width) {
                 throw new AssertionError("Service button text clipped: " + button.getText());
+            }
+        }
+    }
+
+    private static void configEncodingAndLegacyKeysRoundTrip() throws Exception {
+        Path directory = Files.createTempDirectory("launcher-settings-");
+        try {
+            Path file = directory.resolve("application.properties");
+            ConfigStore store = new ConfigStore(file);
+            Files.writeString(file, "\uFEFFplayer.implementation=ffmpeg \n"
+                    + "airplay.server-name=客厅\uD83D\uDCFA\\\\TV\nairplay.serverName=old\n"
+                    + "airplay.fullscreen=on \nplayer.gstreamer.fullscreen=false\n"
+                    + "player.tray.enabled=no\nairplay.airtunesPort=obsolete\n");
+            LauncherSettings settings = store.load();
+            assertEquals("客厅\uD83D\uDCFA\\TV", settings.serverName(), "raw UTF-8 name");
+            assertEquals(true, settings.startFullscreen(), "canonical boolean takes priority");
+            assertEquals("ffmpeg", settings.playerImplementation(), "trailing whitespace");
+            store.saveGuiSettings(settings);
+            String saved = Files.readString(file);
+            assertNotContains(saved, "\uFEFF", "BOM removed");
+            assertContains(saved, "\\u5BA2\\u5385\\uD83D\\uDCFA\\\\TV", "escaped UTF-16 units");
+            assertContains(saved, "airplay.tray-enabled=false", "legacy tray migrated");
+            assertNotContains(saved, "player.tray.enabled", "legacy tray key removed");
+            assertContains(saved, "airplay.airtunesPort=obsolete", "obsolete port preserved");
+            assertEquals(settings, new ConfigStore(file).load(), "restart after GUI save");
+            var properties = new java.util.Properties();
+            try (var input = Files.newInputStream(file)) {
+                properties.load(input);
+            }
+            assertEquals(settings.serverName(), properties.getProperty("airplay.server-name"), "byte reader");
+            for (String old : List.of("vlc", "h264-dump")) {
+                Files.writeString(file, "player.implementation=" + old);
+                assertEquals("gstreamer", store.load().playerImplementation(), "retired player");
+            }
+            for (String invalid : List.of("player.implementation=ffmepg", "airplay.fullscreen=maybe")) {
+                Files.writeString(file, invalid);
+                try {
+                    store.load();
+                    throw new AssertionError("Invalid setting accepted " + invalid);
+                } catch (LauncherInputException expected) {
+                    assertEquals(invalid, Files.readString(file), "invalid setting preserved");
+                }
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    private static void oneLauncherPerInstallation() throws Exception {
+        Path base = Files.createTempDirectory("launcher-instance-");
+        try {
+            var activated = new CompletableFuture<Boolean>();
+            try (LauncherInstance first = LauncherInstance.acquire(base);
+                 LauncherInstance other = LauncherInstance.acquire(Files.createDirectory(base.resolve("other")))) {
+                assertEquals(true, other != null, "independent installation");
+                first.listen(() -> activated.complete(true));
+                assertEquals(true, LauncherInstance.acquire(base) == null, "duplicate launch");
+                assertEquals(true, activated.get(3, TimeUnit.SECONDS), "existing window activated");
+            }
+            try (LauncherInstance replacement = LauncherInstance.acquire(base)) {
+                assertEquals(true, replacement != null, "relaunch after exit");
+            }
+            LauncherInstance held = LauncherInstance.acquire(base);
+            var releaser = CompletableFuture.runAsync(() -> {
+                try {
+                    Thread.sleep(250);
+                    held.close();
+                } catch (Exception ignored) {
+                }
+            });
+            try (LauncherInstance handoff = LauncherInstance.acquire(base, 2_000)) {
+                assertEquals(true, handoff != null, "handoff waits for lock release");
+            }
+            releaser.get(3, TimeUnit.SECONDS);
+        } finally {
+            deleteTree(base);
+        }
+    }
+
+    private static void serverStartupTimeoutAndExpectedStop() throws Exception {
+        Path base = Files.createTempDirectory("launcher-process-test-");
+        try {
+            Path config = base.resolve("application.properties");
+            Files.writeString(config, "airplay.server-name=Test\nplayer.implementation=gstreamer\n", StandardCharsets.UTF_8);
+            Path jarPath = base.resolve("java-airplay-gstreamer.jar");
+            var manifest = new java.util.jar.Manifest();
+            manifest.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+            manifest.getMainAttributes().put(java.util.jar.Attributes.Name.MAIN_CLASS, FakeControlApp.class.getName());
+            String classEntry = FakeControlApp.class.getName().replace('.', '/') + ".class";
+            try (var in = LauncherCoreTest.class.getClassLoader().getResourceAsStream(classEntry);
+                 var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jarPath), manifest)) {
+                out.putNextEntry(new java.util.zip.ZipEntry(classEntry));
+                out.write(in.readAllBytes());
+                out.closeEntry();
+            }
+            Path bin = Path.of(System.getProperty("java.home"), "bin");
+            Path javaExe = Files.exists(bin.resolve("java.exe")) ? bin.resolve("java.exe") : bin.resolve("java");
+
+            // 1. Stalling startup hits startupTimeout -> FAILED / ERROR_START_TIMEOUT
+            Files.writeString(base.resolve("fake-mode.txt"), "stall", StandardCharsets.UTF_8);
+            var failed = new CompletableFuture<ServerProcessManager.Snapshot>();
+            try (ServerProcessManager manager = new ServerProcessManager(
+                    base, javaExe, config,
+                    snap -> {
+                        if (snap.state() == ServerProcessManager.State.FAILED) {
+                            failed.complete(snap);
+                        }
+                    },
+                    entry -> { },
+                    java.time.Duration.ofMillis(800))) {
+                manager.startAsync().get(5, TimeUnit.SECONDS);
+                ServerProcessManager.Snapshot snap = failed.get(10, TimeUnit.SECONDS);
+                assertEquals(ServerProcessManager.Detail.START_FAILED, snap.detail(), "startup timeout detail");
+                assertEquals(true, snap.detailArgument() instanceof LauncherIOException io
+                        && io.messageKey() == LauncherMessages.Key.ERROR_START_TIMEOUT, "timeout error key");
+            }
+
+            // 2. Stopping while STARTING (with pid > 0) -> STOPPED
+            var startingPid = new CompletableFuture<Long>();
+            var stopped = new CompletableFuture<ServerProcessManager.Snapshot>();
+            try (ServerProcessManager manager = new ServerProcessManager(
+                    base, javaExe, config,
+                    snap -> {
+                        if (snap.state() == ServerProcessManager.State.STARTING && snap.pid() > 0) {
+                            startingPid.complete(snap.pid());
+                        }
+                        if (snap.state() == ServerProcessManager.State.STOPPED && startingPid.isDone()) {
+                            stopped.complete(snap);
+                        }
+                    },
+                    entry -> { },
+                    java.time.Duration.ofSeconds(15))) {
+                manager.startAsync().get(5, TimeUnit.SECONDS);
+                assertEquals(true, startingPid.get(5, TimeUnit.SECONDS) > 0, "starting pid assigned");
+                manager.stopAsync().get(5, TimeUnit.SECONDS);
+                assertEquals(ServerProcessManager.State.STOPPED, stopped.get(5, TimeUnit.SECONDS).state(),
+                        "manual stop while starting returns to STOPPED");
+            }
+
+            // 3. Running service stopped manually whose child exits 124 (watchdog) -> STOPPED, not ABNORMAL_EXIT
+            Files.writeString(base.resolve("fake-mode.txt"), "quit124", StandardCharsets.UTF_8);
+            var running = new CompletableFuture<ServerProcessManager.Snapshot>();
+            var exited = new CompletableFuture<ServerProcessManager.Snapshot>();
+            try (ServerProcessManager manager = new ServerProcessManager(
+                    base, javaExe, config,
+                    snap -> {
+                        if (snap.state() == ServerProcessManager.State.RUNNING && snap.controlConnected()) {
+                            running.complete(snap);
+                        } else if (running.isDone()
+                                && (snap.state() == ServerProcessManager.State.STOPPED
+                                || snap.state() == ServerProcessManager.State.FAILED)) {
+                            exited.complete(snap);
+                        }
+                    },
+                    entry -> { },
+                    java.time.Duration.ofSeconds(15))) {
+                manager.startAsync().get(5, TimeUnit.SECONDS);
+                assertEquals(true, running.get(10, TimeUnit.SECONDS).controlConnected(), "control connected");
+                manager.stopAsync().get(10, TimeUnit.SECONDS);
+                ServerProcessManager.Snapshot finalSnap = exited.get(5, TimeUnit.SECONDS);
+                assertEquals(ServerProcessManager.State.STOPPED, finalSnap.state(),
+                        "expected stop with watchdog exit 124 must be STOPPED");
+            }
+        } finally {
+            deleteTree(base);
+        }
+    }
+
+    public static final class FakeControlApp {
+        public static void main(String[] args) throws Exception {
+            String mode = Files.readString(Path.of("fake-mode.txt"), StandardCharsets.UTF_8).strip();
+            if ("stall".equals(mode)) {
+                Thread.sleep(60_000);
+                return;
+            }
+            String token = "";
+            for (String arg : args) {
+                if (arg.startsWith("--launcher.control.token=")) {
+                    token = arg.substring("--launcher.control.token=".length());
+                }
+            }
+            try (var server = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))) {
+                System.out.println("AIRPLAY_CONTROL_PORT=" + server.getLocalPort());
+                System.out.flush();
+                while (true) {
+                    try (var socket = server.accept();
+                         var reader = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                         var writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
+                        String line = reader.readLine();
+                        if (line == null) {
+                            continue;
+                        }
+                        if (line.equals(token + "\tSTATUS")) {
+                            writer.write("OK\tSTATUS\tRUNNING\ttrue\tFULLSCREEN_AVAILABLE\ttrue\tFULLSCREEN\tfalse\n");
+                            writer.flush();
+                        } else if (line.equals(token + "\tQUIT")) {
+                            writer.write("OK\tQUIT\n");
+                            writer.flush();
+                            System.exit(124);
+                        }
+                    }
+                }
             }
         }
     }
@@ -612,7 +818,7 @@ public final class LauncherCoreTest {
             String saved = Files.readString(store.path());
             assertContains(saved, "airplay.airtunesPort = 7001", "hidden port line preserved on reset");
             assertContains(saved, "custom.setting=keep-me", "unknown option preserved on reset");
-            assertContains(saved, "player.tray.enabled=true", "legacy tray option preserved on reset");
+            assertContains(saved, "airplay.tray-enabled=true", "legacy tray preference preserved on reset");
             assertContains(saved, "launcher.language=system", "reset restores system language");
         } finally {
             deleteTree(directory);
@@ -625,7 +831,6 @@ public final class LauncherCoreTest {
             Path base = Files.createDirectory(directory.resolve("application"));
             Path tools = Files.createDirectory(directory.resolve("external tools"));
             assertEquals(true, PlayerOption.FFMPEG.findExecutable(base, null) == null, "missing FFplay");
-            PlayerOption.GSTREAMER.requireAvailable(base, null);
             PlayerOption.GSTREAMER.requireAvailable(base, null);
             try {
                 PlayerOption.FFMPEG.requireAvailable(base, null);

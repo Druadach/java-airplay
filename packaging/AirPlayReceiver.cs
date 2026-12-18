@@ -28,8 +28,7 @@ namespace AirPlayLauncher
             }
 
             string javaExe = Path.Combine(appDir, "jre", "bin", "javaw.exe");
-            string serverJar = Path.Combine(appDir, "java-airplay-gstreamer.jar");
-            string launcherJar = Path.Combine(appDir, "java-airplay-launcher.jar");
+            string jar = Path.Combine(appDir, "java-airplay-launcher.jar");
 
             if (!File.Exists(javaExe))
             {
@@ -41,13 +40,11 @@ namespace AirPlayLauncher
                 return 1;
             }
 
-            bool useLauncherJar = File.Exists(launcherJar);
-            string jar = useLauncherJar ? launcherJar : serverJar;
             if (!File.Exists(jar))
             {
                 MessageBox.Show(
                     "未找到主程序 JAR：\n" + jar +
-                    "\n请确认程序目录完整。\n\nRequired jar was not found.",
+                    "\n请修复安装。\n\nRequired launcher is missing. Repair the installation.",
                     "AirPlay 接收器 / AirPlay Receiver",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;

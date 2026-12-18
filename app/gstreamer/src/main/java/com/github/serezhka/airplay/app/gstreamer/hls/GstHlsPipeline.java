@@ -74,8 +74,25 @@ public final class GstHlsPipeline {
     private final AtomicBoolean presented = new AtomicBoolean();
     private Pipeline pipeline;
     private Element videoSink;
-    private Canvas hlsCanvas;
-    private VideoOverlay hlsOverlay;
+    private volatile Output output;
+    private boolean mirrorAvailable = true;
+
+    record Output(int generation, Canvas canvas, java.util.function.LongConsumer setHandle) {
+        void bind() {
+            if (canvas.isDisplayable()) {
+                long handle = Native.getComponentID(canvas);
+                if (handle != 0) {
+                    setHandle.accept(handle);
+                    GstFullscreenWindow.raiseHold();
+                }
+            }
+        }
+    }
+
+    public void setMirrorAvailable(boolean available) {
+        mirrorAvailable = available;
+    }
+
     private String uri;
     private volatile Double pendingSeekSeconds;
     private final AtomicInteger seekAttempts = new AtomicInteger();
@@ -184,19 +201,19 @@ public final class GstHlsPipeline {
         log.info("HLS pipeline using playbin3 headless={}", headless);
 
         if (!headless && display != null && display.overlay() && display.canvas() != null) {
-            hlsCanvas = display.canvas();
             Element overlaySink = GstVideoSinkFactory.overlayTarget(videoSink, "hls-sink");
-            hlsOverlay = VideoOverlay.wrap(overlaySink);
-            GstFullscreenWindow.addReattachAction(this::bindHlsOverlay);
+            registerOutput(new Output(generation, display.canvas(), VideoOverlay.wrap(overlaySink)::setWindowHandle));
             pipeline.getBus().setSyncHandler(message -> {
                 if (!VideoOverlay.isPrepareWindowHandleMessage(message)) {
                     return BusSyncReply.PASS;
                 }
                 // Never invokeAndWait(EDT) from a GST sync handler — deadlocks d3d11 on Windows.
-                bindHlsOverlay();
+                bindHlsOverlay(generation);
                 return BusSyncReply.DROP;
             });
             presentHlsWindow();
+        } else {
+            GstFullscreenWindow.setAvailable(false);
         }
 
         pipelineBuilds++;
@@ -288,12 +305,20 @@ public final class GstHlsPipeline {
         Pipeline orphan = pipeline;
         pipeline = null;
         videoSink = null;
-        // Leave the shared frame up. The next stream or mirror replaces the child.
-        hlsCanvas = null;
-        hlsOverlay = null;
+        Output retired = output;
+        output = null;
         if (orphan == null) {
+            retireOutput(retired);
             return;
         }
+        try {
+            pauseOrphan(orphan, reason);
+        } finally {
+            retireOutput(retired);
+        }
+    }
+
+    private void pauseOrphan(Pipeline orphan, String reason) {
         boolean disposeOrphans = Boolean.getBoolean("airplay.gst.test.disposeOrphans");
         if (disposeOrphans) {
             log.info("HLS pipeline disposing orphan ({}) for test teardown", reason);
@@ -495,25 +520,31 @@ public final class GstHlsPipeline {
         }
     }
 
-    /** Put the stream canvas back into the shared frame and rebind the overlay. */
-    private void presentHlsWindow() {
-        if (hlsCanvas == null) {
-            return;
-        }
-        GstFullscreenWindow.placeFront(hlsCanvas);
-        bindHlsOverlay();
+    void registerOutput(Output current) {
+        output = current;
+        GstFullscreenWindow.setAvailable(true);
     }
 
-    private void bindHlsOverlay() {
-        if (hlsOverlay == null || hlsCanvas == null) {
-            return;
+    void retireOutput(Output retired) {
+        if (retired != null) {
+            GstFullscreenWindow.unmount(retired.canvas());
         }
-        long hwnd = Native.getComponentID(hlsCanvas);
-        if (hwnd != 0) {
-            hlsOverlay.setWindowHandle(hwnd);
+        GstFullscreenWindow.setAvailable(mirrorAvailable);
+    }
+
+    void presentHlsWindow() {
+        Output current = output;
+        if (current != null) {
+            GstFullscreenWindow.placeFront(current.canvas());
+            bindHlsOverlay(current.generation());
         }
-        // The sink raises its own window as it maps. Put the held frame back above it.
-        GstFullscreenWindow.raiseHold();
+    }
+
+    void bindHlsOverlay(int generation) {
+        Output current = output;
+        if (current != null && current.generation() == generation && generation == pipelineGeneration) {
+            current.bind();
+        }
     }
 
     /** Drop the reset guard only after the playbin clock is actually near zero. */
@@ -763,8 +794,11 @@ public final class GstHlsPipeline {
             log.warn("HLS sink has no sink pad; picture announcement will use the fallback");
             return;
         }
+        int generation = pipelineGeneration;
         pad.addProbe(PadProbeType.BUFFER, (probed, info) -> {
-            notePresented();
+            if (generation == pipelineGeneration) {
+                notePresented();
+            }
             return PadProbeReturn.REMOVE;
         });
     }

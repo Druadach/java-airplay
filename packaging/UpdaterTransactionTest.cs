@@ -21,6 +21,7 @@ namespace AirPlayLauncher.Update
                 SuccessfulUpdatePreservesSettingsAndBackup();
                 ValidationAndStartupFailuresRollBack();
                 LockedFilesRollBackEarlierMoves();
+                TransientDirectoryLocksAreRetried();
                 MissingFilesDoNotTouchInstallation();
                 PathsCannotEscapeOrUseJunctions();
                 MetadataReadsJavaPropertiesSafely();
@@ -110,6 +111,50 @@ namespace AirPlayLauncher.Update
                 }
                 fixture.AssertManaged(fixture.Base, "old");
                 fixture.AssertSettings();
+            }
+        }
+
+        private static void TransientDirectoryLocksAreRetried()
+        {
+            using (var fixture = new Fixture())
+            {
+                string source = Path.Combine(fixture.Root, "retry-source");
+                string destination = Path.Combine(fixture.Root, "retry-destination");
+                Directory.CreateDirectory(source);
+                string entry = Path.Combine(source, "runtime.bin");
+                File.WriteAllText(entry, "retry");
+                var opened = new ManualResetEventSlim(false);
+                var release = new ManualResetEventSlim(false);
+                Exception moveFailure = null;
+                var holder = new Thread(delegate()
+                {
+                    using (var stream = new FileStream(entry, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        opened.Set();
+                        release.Wait(TimeSpan.FromSeconds(5));
+                    }
+                });
+                holder.IsBackground = true;
+                holder.Start();
+                if (!opened.Wait(TimeSpan.FromSeconds(5)))
+                    throw new Exception("The test file lock was not opened");
+                var mover = new Thread(delegate()
+                {
+                    try { UpdatePaths.Move(source, destination); }
+                    catch (Exception failure) { moveFailure = failure; }
+                });
+                mover.IsBackground = true;
+                mover.Start();
+                Thread.Sleep(500);
+                release.Set();
+                mover.Join(TimeSpan.FromSeconds(5));
+                holder.Join(TimeSpan.FromSeconds(5));
+                if (moveFailure != null)
+                    throw new Exception("Transient lock was not retried", moveFailure);
+                if (mover.IsAlive)
+                    throw new Exception("Transient move did not complete");
+                Equal("retry", File.ReadAllText(Path.Combine(destination, "runtime.bin")),
+                    "directory became movable after the transient lock was released");
             }
         }
 

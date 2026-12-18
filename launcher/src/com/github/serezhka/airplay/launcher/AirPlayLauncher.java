@@ -46,9 +46,21 @@ public final class AirPlayLauncher {
                 currentLanguage = new ConfigStore(
                         baseDirectory.resolve("application.properties")).loadLanguage();
                 UpdateInstaller.Startup startup = UpdateInstaller.startup(baseDirectory, arguments);
+                LauncherInstance instance = LauncherInstance.acquire(baseDirectory, updateHandshake ? 3_000 : 0);
+                if (instance == null) {
+                    // Another launcher owns this installation; it has been asked to raise its window.
+                    System.exit(updateHandshake ? 1 : 0);
+                    return;
+                }
                 LauncherFrame frame = new LauncherFrame(baseDirectory, startup != null);
-                Runtime.getRuntime().addShutdownHook(
-                        new Thread(frame::shutdownFromHook, "airplay-launcher-shutdown"));
+                instance.listen(() -> SwingUtilities.invokeLater(frame::showWindow));
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    try (instance) {
+                        frame.shutdownFromHook();
+                    } catch (IOException failure) {
+                        System.err.println(failure.getMessage());
+                    }
+                }, "airplay-launcher-shutdown"));
 
                 if (startup == null) {
                     frame.showAtStartup(minimized, automaticLaunch);
@@ -92,7 +104,22 @@ public final class AirPlayLauncher {
         try {
             Path baseDirectory = resolveBaseDirectory(arguments);
             new ConfigStore(baseDirectory.resolve("application.properties")).load();
-            AppVersion.current();
+            AppVersion version = AppVersion.current();
+            for (String argument : arguments) {
+                if (argument.startsWith("--expected-version=")
+                        && !argument.equals("--expected-version=" + version)) {
+                    throw new IOException("Launcher version mismatch");
+                }
+                if (argument.startsWith("--archive=")) {
+                    validateArchive(Path.of(argument.substring("--archive=".length())), version);
+                }
+                if (argument.equals("--stage")) {
+                    UpdateArchive.validatePayload(baseDirectory, version);
+                }
+            }
+            UpdateArchive.validateServers(baseDirectory, version);
+            validatePlayer(baseDirectory.resolve("java-airplay-gstreamer.jar"));
+            validatePlayer(baseDirectory.resolve("java-airplay-ffmpeg.jar"));
             UpdateInstaller.validateResources();
             if (AirPlayLauncher.class.getResource("/menu/tray_icon.png") == null) {
                 throw new LauncherIOException(LauncherMessages.Key.VALIDATION_ICON_MISSING);
@@ -101,6 +128,33 @@ public final class AirPlayLauncher {
         } catch (Exception exception) {
             System.err.println("Java AirPlay launcher validation failed: " + exception.getMessage());
             System.exit(1);
+        }
+    }
+
+    private static void validatePlayer(Path jar) throws IOException, InterruptedException {
+        Path javaHome = Path.of(System.getProperty("java.home"), "bin");
+        Path executable = javaHome.resolve(Files.exists(javaHome.resolve("java.exe")) ? "java.exe" : "java");
+        Process check = new ProcessBuilder(executable.toString(), "-Djava.awt.headless=true",
+                "-jar", jar.toString(), "--validate-player").inheritIO().start();
+        if (!check.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+            check.destroyForcibly();
+            throw new IOException("Player check timed out: " + jar);
+        }
+        if (check.exitValue() != 0) {
+            throw new IOException("Player check failed: " + jar);
+        }
+    }
+
+    private static void validateArchive(Path zip, AppVersion version) throws IOException {
+        Path temp = Files.createTempDirectory("airplay-zip-");
+        try {
+            UpdateArchive.extract(zip, temp.resolve("payload"), version, new UpdateDownloader.Cancellation());
+        } finally {
+            try (var paths = Files.walk(temp)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
         }
     }
 

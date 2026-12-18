@@ -43,10 +43,16 @@ foreach ($requiredPath in @($java, $javac, $jarTool, $csc, $versionFile, $launch
     }
 }
 
+$version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+$manifestPath = Join-Path $root 'build\windows-jars.json'
+if (Test-Path -LiteralPath $manifestPath) {
+    Remove-Item -LiteralPath $manifestPath -Force
+}
+
 # 1. Upstream server jars (Gradle).
 if (-not $env:AIRPLAY_SKIP_GRADLE) {
     Write-Output 'Building upstream server jars with Gradle...'
-    & (Join-Path $root 'gradlew.bat') :app:gstreamer:bootJar :app:ffmpeg:bootJar --console=plain
+    & (Join-Path $root 'gradlew.bat') :app:gstreamer:bootJar :app:ffmpeg:windowsBootJar --console=plain
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle bootJar failed with exit code $LASTEXITCODE"
     }
@@ -59,38 +65,8 @@ if (-not $env:AIRPLAY_SKIP_GRADLE) {
     }
 }
 
-$gstreamerJar = Get-ChildItem -LiteralPath (Join-Path $root 'app\gstreamer\build\libs') -Filter 'java-airplay-gstreamer-*.jar' |
-    Where-Object { $_.Name -notlike '*-plain.jar' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$ffmpegJar = Get-ChildItem -LiteralPath (Join-Path $root 'app\ffmpeg\build\libs') -Filter 'java-airplay-ffmpeg-*.jar' |
-    Where-Object { $_.Name -notlike '*-plain.jar' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $gstreamerJar -or -not $ffmpegJar) {
-    throw 'Built server jars were not found under app\*\build\libs'
-}
-Copy-Item -LiteralPath $gstreamerJar.FullName -Destination (Join-Path $root 'java-airplay-gstreamer.jar') -Force
-Copy-Item -LiteralPath $ffmpegJar.FullName -Destination (Join-Path $root 'java-airplay-ffmpeg.jar') -Force
-
-# Windows-only distribution: drop the non-windows ffmpeg / javacpp / netty-quic natives (~150 MB).
-$sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-if (Test-Path -LiteralPath $sevenZip) {
-    & $sevenZip d -y (Join-Path $root 'java-airplay-ffmpeg.jar') `
-            'BOOT-INF/lib/ffmpeg-*-linux-*.jar' `
-            'BOOT-INF/lib/ffmpeg-*-android-*.jar' `
-            'BOOT-INF/lib/ffmpeg-*-macosx-*.jar' `
-            'BOOT-INF/lib/javacpp-*-linux-*.jar' `
-            'BOOT-INF/lib/javacpp-*-android-*.jar' `
-            'BOOT-INF/lib/javacpp-*-macosx-*.jar' `
-            'BOOT-INF/lib/javacpp-*-ios-*.jar' `
-            'BOOT-INF/lib/javacpp-*-windows-arm64.jar' `
-            'BOOT-INF/lib/netty-codec-native-quic-*-linux-*.jar' `
-            'BOOT-INF/lib/netty-codec-native-quic-*-aarch_64.jar' `
-            'BOOT-INF/lib/netty-codec-native-quic-*-osx-*.jar' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "7-Zip failed to trim the FFmpeg jar with exit code $LASTEXITCODE"
-    }
-    Write-Output 'Trimmed non-Windows FFmpeg natives from java-airplay-ffmpeg.jar'
-} else {
-    Write-Warning '7-Zip not found; java-airplay-ffmpeg.jar keeps all platform natives'
-}
+$gstreamerJar = Join-Path $root "app\gstreamer\build\libs\java-airplay-gstreamer-$version.jar"
+$ffmpegJar = Join-Path $root "app\ffmpeg\build\libs\java-airplay-ffmpeg-$version-windows.jar"
 
 # 2. Launcher + updater + tests.
 $patchTempRoot = Join-Path ([IO.Path]::GetTempPath()) ('airplay-build-' + [guid]::NewGuid().ToString('N'))
@@ -101,7 +77,7 @@ $nativeLauncherTestExe = Join-Path $patchTempRoot 'launcher-argument-test.exe'
 $nativeUpdaterTestExe = Join-Path $patchTempRoot 'updater-transaction-test.exe'
 $validationDir = Join-Path $patchTempRoot 'launcher-validation'
 $validationJavaBin = Join-Path $validationDir 'jre\bin'
-$candidateLauncherJar = Join-Path $patchTempRoot 'java-airplay-launcher.jar'
+$candidateLauncherJar = Join-Path $validationDir 'java-airplay-launcher.jar'
 
 try {
     foreach ($directory in @($launcherOutput, $launcherTestOutput, $updaterOutput, $validationDir, $validationJavaBin)) {
@@ -150,7 +126,7 @@ try {
         Write-Output 'Skipping NativeMenuFontTest: bundled .\jre not present (external JDK)'
     }
 
-    & $csc -nologo -target:exe -main:AirPlayLauncher.LauncherArgumentTest `
+    & $csc -nologo -codepage:65001 -utf8output -target:exe -main:AirPlayLauncher.LauncherArgumentTest `
             '-r:System.Windows.Forms.dll' "-out:$nativeLauncherTestExe" `
             (Join-Path $packagingRoot 'AirPlayReceiver.cs') `
             (Join-Path $packagingRoot 'LauncherArgumentTest.cs')
@@ -190,22 +166,34 @@ try {
         throw "Packaged launcher tests failed with exit code $LASTEXITCODE"
     }
 
-    Copy-Item -LiteralPath (Join-Path $root 'java-airplay-gstreamer.jar') `
+    Copy-Item -LiteralPath $gstreamerJar `
             -Destination (Join-Path $validationDir 'java-airplay-gstreamer.jar')
-    Copy-Item -LiteralPath (Join-Path $root 'java-airplay-ffmpeg.jar') `
+    Copy-Item -LiteralPath $ffmpegJar `
             -Destination (Join-Path $validationDir 'java-airplay-ffmpeg.jar')
     Copy-Item -LiteralPath (Join-Path $javaBin 'javaw.exe') `
             -Destination (Join-Path $validationJavaBin 'javaw.exe')
     & $java '-Djava.awt.headless=true' -jar $candidateLauncherJar --validate `
-            "--base-dir=$validationDir"
+            "--base-dir=$validationDir" "--expected-version=$version"
     if ($LASTEXITCODE -ne 0) {
         throw "Launcher installation validation failed with exit code $LASTEXITCODE"
     }
 
-    Copy-Item -LiteralPath $candidateLauncherJar -Destination (Join-Path $root 'java-airplay-launcher.jar') -Force
-    Write-Output "Created $(Join-Path $root 'java-airplay-gstreamer.jar')"
-    Write-Output "Created $(Join-Path $root 'java-airplay-ffmpeg.jar')"
-    Write-Output "Created $(Join-Path $root 'java-airplay-launcher.jar')"
+    $hashes = @{}
+    foreach ($backend in @('gstreamer', 'ffmpeg', 'launcher')) {
+        $name = "java-airplay-$backend.jar"
+        $candidate = Join-Path $validationDir $name
+        if ($backend -ne 'launcher') {
+            & $java '-Djarmode=tools' -jar $candidate list-layers
+            if ($LASTEXITCODE -ne 0) { throw "Invalid Boot layers in $name" }
+        }
+        $hashes[$name] = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash
+    }
+    foreach ($name in $hashes.Keys) {
+        Copy-Item -LiteralPath (Join-Path $validationDir $name) -Destination (Join-Path $root $name) -Force
+    }
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $manifestPath))
+    @{ version = $version; jars = $hashes } | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    Write-Output "Validated Windows jars for $version"
 } finally {
     if (Test-Path -LiteralPath $patchTempRoot) {
         $resolvedTemp = [IO.Path]::GetFullPath($patchTempRoot)

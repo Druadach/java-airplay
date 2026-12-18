@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.github.serezhka"
-version = "1.3.0"
+version = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.get().trim()
 
 java {
     toolchain {

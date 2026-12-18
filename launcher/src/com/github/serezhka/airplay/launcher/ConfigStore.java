@@ -1,7 +1,7 @@
 package com.github.serezhka.airplay.launcher;
 
 import java.io.IOException;
-import java.io.Reader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -17,6 +17,7 @@ final class ConfigStore {
     /** Old fork keys replaced by the upstream property names. */
     private static final Map<String, String> LEGACY_ALIASES = Map.of(
             "airplay.serverName", "airplay.server-name",
+            "player.tray.enabled", "airplay.tray-enabled",
             "player.gstreamer.fullscreen", "airplay.fullscreen");
 
     private final Path path;
@@ -38,14 +39,13 @@ final class ConfigStore {
         return new LauncherSettings(
                 properties.getProperty("airplay.server-name",
                         properties.getProperty("airplay.serverName", defaults.serverName())),
-                integer(properties, "airplay.airtunesPort", defaults.airtunesPort()),
+                legacyPort(properties, defaults.airtunesPort()),
                 integer(properties, "airplay.width", defaults.width()),
                 integer(properties, "airplay.height", defaults.height()),
                 integer(properties, "airplay.fps", defaults.fps()),
                 playerImplementation(properties.getProperty("player.implementation"),
                         defaults.playerImplementation()),
-                bool(properties, "airplay.fullscreen",
-                        bool(properties, "player.gstreamer.fullscreen", defaults.startFullscreen())),
+                bool(properties, "airplay.fullscreen", defaults.startFullscreen()),
                 bool(properties, "launcher.autoStart.enabled", defaults.autoStartEnabled()),
                 bool(properties, "launcher.autoStart.runService", defaults.autoRunService()),
                 bool(properties, "launcher.startMinimized", defaults.startMinimized()),
@@ -58,11 +58,20 @@ final class ConfigStore {
     }
 
     void save(LauncherSettings settings) throws IOException {
-        update(settingsValues(settings, true));
+        saveSettings(settings, true);
     }
 
     void saveGuiSettings(LauncherSettings settings) throws IOException {
-        update(settingsValues(settings, false));
+        saveSettings(settings, false);
+    }
+
+    private void saveSettings(LauncherSettings settings, boolean includePort) throws IOException {
+        Map<String, String> values = settingsValues(settings, includePort);
+        Properties properties = loadProperties();
+        if (properties.containsKey("airplay.tray-enabled")) {
+            values.put("airplay.tray-enabled", Boolean.toString(bool(properties, "airplay.tray-enabled", true)));
+        }
+        update(values);
     }
 
     private static Map<String, String> settingsValues(
@@ -91,9 +100,12 @@ final class ConfigStore {
     }
 
     private void update(Map<String, String> values) throws IOException {
-        List<String> source = Files.exists(path)
+        List<String> source = new ArrayList<>(Files.exists(path)
                 ? Files.readAllLines(path, StandardCharsets.UTF_8)
-                : List.of("# Java AirPlay Server configuration");
+                : List.of("# Java AirPlay Server configuration"));
+        if (!source.isEmpty() && source.get(0).startsWith("\uFEFF")) {
+            source.set(0, source.get(0).substring(1));
+        }
         List<String> output = new ArrayList<>(source.size() + values.size() + 1);
         Map<String, Boolean> written = new LinkedHashMap<>();
         for (String key : values.keySet()) {
@@ -160,23 +172,43 @@ final class ConfigStore {
         if (!Files.exists(path)) {
             return properties;
         }
-        try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-            properties.load(reader);
-        }
+        String text = Files.readString(path);
+        properties.load(new StringReader(text.startsWith("\uFEFF") ? text.substring(1) : text));
+        LEGACY_ALIASES.forEach((old, current) -> {
+            if (properties.containsKey(old)) {
+                properties.putIfAbsent(current, properties.getProperty(old));
+            }
+        });
         return properties;
+    }
+
+    private static int legacyPort(Properties properties, int fallback) {
+        try {
+            int port = Integer.parseInt(properties.getProperty("airplay.airtunesPort", "").strip());
+            return port > 0 && port <= 65535 ? port : fallback;
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     /** Old vlc / h264-dump settings are no longer supported; fall back to GStreamer. */
     private static String playerImplementation(String value, String fallback) {
-        if ("gstreamer".equals(value) || "ffmpeg".equals(value)) {
-            return value;
+        if (value == null || value.strip().equals("vlc") || value.strip().equals("h264-dump")) {
+            return fallback;
         }
-        return fallback;
+        return PlayerOption.fromImplementation(value.strip()).implementation();
     }
 
     private static boolean bool(Properties properties, String key, boolean fallback) {
         String value = properties.getProperty(key);
-        return value == null ? fallback : Boolean.parseBoolean(value.trim());
+        if (value == null) {
+            return fallback;
+        }
+        return switch (value.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "true", "on", "yes", "1" -> true;
+            case "false", "off", "no", "0" -> false;
+            default -> throw new LauncherInputException(LauncherMessages.Key.CONFIG_BOOLEAN_REQUIRED, key);
+        };
     }
 
     private static String propertyKey(String line) {
@@ -201,8 +233,16 @@ final class ConfigStore {
     }
 
     private static String escapeValue(String value) {
-        return value.replace("\\", "\\\\")
-                .replace("\r", "\\r")
-                .replace("\n", "\\n");
+        StringBuilder escaped = new StringBuilder();
+        for (char c : value.toCharArray()) {
+            if (c == '\\') {
+                escaped.append("\\\\");
+            } else if (c < 32 || c > 126) {
+                escaped.append("\\u%04X".formatted((int) c));
+            } else {
+                escaped.append(c);
+            }
+        }
+        return escaped.toString();
     }
 }

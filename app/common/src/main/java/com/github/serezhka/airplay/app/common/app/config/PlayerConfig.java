@@ -8,6 +8,8 @@ import com.github.serezhka.airplay.app.common.lifecycle.ApplicationShutdown;
 import com.github.serezhka.airplay.server.AirPlayConfig;
 import com.github.serezhka.airplay.server.AirPlayServer;
 import com.github.serezhka.airplay.server.Playback;
+import com.github.serezhka.airplay.app.common.display.FullscreenController;
+import org.springframework.beans.factory.ObjectProvider;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -60,11 +62,11 @@ public class PlayerConfig {
     @Bean
     @ConditionalOnProperty(value = "airplay.tray-enabled", havingValue = "true", matchIfMissing = true)
     public SystemTrayMenu systemTrayMenu(
-            ApplicationContext context,
+            ApplicationShutdown shutdown,
             MirrorCaster mirrorCaster,
             AirPlayConfig airPlayConfig,
-            Playback playback) {
-        return new SystemTrayMenu(context, mirrorCaster, airPlayConfig.getServerName(), playback);
+            ObjectProvider<FullscreenController> display) {
+        return new SystemTrayMenu(shutdown, mirrorCaster, airPlayConfig.getServerName(), display.getIfAvailable());
     }
 
     @Bean
@@ -83,7 +85,7 @@ public class PlayerConfig {
             @Value("${launcher.control.port:0}") int port,
             @Value("${launcher.control.token:}") String token,
             ApplicationShutdown applicationShutdown,
-            Playback playback) {
-        return new LocalControlServer(port, token, applicationShutdown, playback);
+            ObjectProvider<FullscreenController> display) {
+        return new LocalControlServer(port, token, applicationShutdown, display.getIfAvailable());
     }
 }

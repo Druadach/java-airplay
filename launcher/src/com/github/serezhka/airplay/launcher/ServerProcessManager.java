@@ -4,9 +4,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -126,14 +123,29 @@ final class ServerProcessManager implements AutoCloseable {
     private boolean expectedStop;
     private boolean closed;
     private long generation;
+    private final Duration startupTimeout;
+    private boolean timedOut;
 
     ServerProcessManager(
             Path baseDirectory,
             Path configuration,
             Consumer<Snapshot> stateListener,
             Consumer<LogEntry> logListener) {
+        this(baseDirectory, configuration, stateListener, logListener, Duration.ofSeconds(45));
+    }
+
+    ServerProcessManager(Path baseDirectory, Path configuration, Consumer<Snapshot> stateListener,
+                         Consumer<LogEntry> logListener, Duration startupTimeout) {
+        this(baseDirectory, baseDirectory.toAbsolutePath().normalize().resolve("jre/bin/javaw.exe"),
+                configuration, stateListener, logListener, startupTimeout);
+    }
+
+    ServerProcessManager(Path baseDirectory, Path javaExecutable, Path configuration,
+                         Consumer<Snapshot> stateListener, Consumer<LogEntry> logListener,
+                         Duration startupTimeout) {
+        this.startupTimeout = startupTimeout;
         this.baseDirectory = baseDirectory.toAbsolutePath().normalize();
-        this.javaExecutable = this.baseDirectory.resolve("jre/bin/javaw.exe");
+        this.javaExecutable = javaExecutable.toAbsolutePath().normalize();
         this.configuration = configuration.toAbsolutePath().normalize();
         this.stateListener = Objects.requireNonNull(stateListener, "stateListener");
         this.logListener = Objects.requireNonNull(logListener, "logListener");
@@ -203,11 +215,11 @@ final class ServerProcessManager implements AutoCloseable {
         LauncherSettings settings = new ConfigStore(configuration).load();
         Path serverJar = serverJar(settings);
         requireFile(serverJar, LauncherMessages.Key.ERROR_MISSING_SERVER_JAR);
-        int airPlayPort = settings.airtunesPort();
-        ControlSession newSession = new ControlSession(findAvailablePort(airPlayPort), randomToken());
+        ControlSession newSession = new ControlSession(0, randomToken());
         long newGeneration;
         synchronized (monitor) {
             expectedStop = false;
+            timedOut = false;
             newGeneration = ++generation;
             snapshot = new Snapshot(
                     State.STARTING, 0, false, false, false, Instant.now(),
@@ -265,7 +277,16 @@ final class ServerProcessManager implements AutoCloseable {
                 throw new LauncherIOException(
                         LauncherMessages.Key.ERROR_LAUNCHER_CLOSED_DURING_START);
             }
-            logMessage(LogType.PROCESS_STARTED, startedProcess.pid(), newSession.port());
+            statusExecutor.schedule(() -> runLifecycle(() -> {
+                synchronized (monitor) {
+                    if (generation != newGeneration || process != startedProcess || expectedStop
+                            || snapshot.state() != State.STARTING) {
+                        return;
+                    }
+                    timedOut = true;
+                }
+                stopBlocking();
+            }), startupTimeout.toMillis(), TimeUnit.MILLISECONDS);
             publishSnapshot();
             startLogReader(startedProcess, newGeneration);
             startedProcess.onExit().thenAccept(exited -> handleProcessExit(exited, newGeneration));
@@ -318,15 +339,17 @@ final class ServerProcessManager implements AutoCloseable {
         publishSnapshot();
         rememberDescendants(target, descendants);
 
-        if (session != null) {
+        boolean accepted = false;
+        if (session != null && session.port() != 0) {
             try {
                 controlClient.quit(session.port(), session.token());
+                accepted = true;
                 logMessage(LogType.QUIT_ACCEPTED);
             } catch (IOException exception) {
                 logMessage(LogType.QUIT_FALLBACK, exception);
             }
         }
-        if (!waitFor(target, 1_500)) {
+        if (!accepted || !waitFor(target, 6_000)) {
             rememberDescendants(target, descendants);
             terminateDescendants(descendants, false);
             target.destroy();
@@ -347,7 +370,7 @@ final class ServerProcessManager implements AutoCloseable {
             session = controlSession;
             target = process;
         }
-        if (session == null || target == null || !target.isAlive()) {
+        if (session == null || session.port() == 0 || target == null || !target.isAlive()) {
             throw new CompletionException(
                     new LauncherInputException(LauncherMessages.Key.ERROR_SERVICE_NOT_RUNNING));
         }
@@ -379,7 +402,7 @@ final class ServerProcessManager implements AutoCloseable {
                 return;
             }
         }
-        if (target == null || session == null || !target.isAlive()) {
+        if (target == null || session == null || session.port() == 0 || !target.isAlive()) {
             return;
         }
 
@@ -439,6 +462,19 @@ final class ServerProcessManager implements AutoCloseable {
                             return;
                         }
                     }
+                    if (line.matches("AIRPLAY_CONTROL_PORT=[0-9]{1,5}")) {
+                        int port = Integer.parseInt(line.substring(line.indexOf('=') + 1));
+                        synchronized (monitor) {
+                            if (process != target || generation != processGeneration || expectedStop
+                                    || controlSession.port() != 0 || port < 1 || port > 65535) {
+                                continue;
+                            }
+                            controlSession = new ControlSession(port, controlSession.token());
+                        }
+                        logMessage(LogType.PROCESS_STARTED, target.pid(), port);
+                        pollStatus();
+                        continue;
+                    }
                     logRaw(line);
                 }
             } catch (IOException exception) {
@@ -461,7 +497,10 @@ final class ServerProcessManager implements AutoCloseable {
             boolean normal = expectedStop || exitCode == 0;
             process = null;
             controlSession = null;
-            next = normal
+            next = timedOut
+                    ? new Snapshot(State.FAILED, 0, false, false, false, null, Detail.START_FAILED,
+                            new LauncherIOException(LauncherMessages.Key.ERROR_START_TIMEOUT, startupTimeout.toSeconds()))
+                    : normal
                     ? Snapshot.stopped()
                     : new Snapshot(State.FAILED, 0, false, false, false, null,
                             Detail.ABNORMAL_EXIT, Integer.toString(exitCode));
@@ -482,22 +521,6 @@ final class ServerProcessManager implements AutoCloseable {
         builder.environment().put("JAVA_HOME", javaHome.toString());
         builder.environment().put("GSTREAMER_PATH", gstreamer.toString());
         builder.environment().put("GST_PLUGIN_PATH", gstreamer.resolve("lib/gstreamer-1.0").toString());
-    }
-
-    private static int findAvailablePort(int excludedPort) throws IOException {
-        int port;
-        do {
-            port = bindAvailablePort();
-        } while (port == excludedPort);
-        return port;
-    }
-
-    private static int bindAvailablePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket()) {
-            socket.setReuseAddress(false);
-            socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
-            return socket.getLocalPort();
-        }
     }
 
     private static String randomToken() {
@@ -529,7 +552,11 @@ final class ServerProcessManager implements AutoCloseable {
             Map<Long, ProcessHandle> descendants,
             boolean forcibly) {
         List<ProcessHandle> ordered = new ArrayList<>(descendants.values());
-        ordered.sort(Comparator.comparingInt(ServerProcessManager::processDepth).reversed());
+        Map<ProcessHandle, Integer> depths = new LinkedHashMap<>();
+        for (ProcessHandle handle : ordered) {
+            depths.put(handle, processDepth(handle));
+        }
+        ordered.sort(Comparator.comparingInt(depths::get).reversed());
         for (ProcessHandle descendant : ordered) {
             if (descendant.isAlive()) {
                 if (forcibly) {
@@ -554,8 +581,12 @@ final class ServerProcessManager implements AutoCloseable {
     private static int processDepth(ProcessHandle process) {
         int depth = 0;
         ProcessHandle current = process;
-        while (current.parent().isPresent() && depth < 64) {
-            current = current.parent().orElseThrow();
+        while (depth < 64) {
+            var parent = current.parent();
+            if (parent.isEmpty()) {
+                break;
+            }
+            current = parent.get();
             depth++;
         }
         return depth;
