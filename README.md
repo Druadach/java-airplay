@@ -14,7 +14,28 @@ Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (
 
 ---
 
-## What's new in v1.3.1
+## What's new in v1.3.2
+
+- **Fix Netty EventLoop deadlock during RTSP `SETUP`** (fixes sudden mid-mirror disconnects showing *"Unable to connect"*):
+  - Split media socket registration (`AudioServer`, `AudioControlServer`, `VideoServer`) onto a dedicated `NettyEventLoops.sharedMedia()` group disjoint from the control `sharedWorker()` group, and replaced the legacy `new Thread` + unbounded `wait()` wrapper with direct bounded `bootstrap.bind().await(15s)`. Previously, repeated `AUDIO SETUP` / `VIDEO SETUP` on a control EventLoop could queue media channel registration onto the very same blocked EventLoop thread and hang permanently.
+- **Fix mDNS discovery after Windows sleep/resume or network changes**:
+  - `MdnsAdvertiser` now watches network interfaces and detects sleep/resume clock jumps, closing stale `JmDNS` sockets and re-registering AirPlay / AirTunes services automatically without needing a manual server restart.
+
+## Download (v1.3.2)
+
+| File | Type | Description |
+| --- | --- | --- |
+| [AirPlayReceiver_Setup_1.3.2.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.2/AirPlayReceiver_Setup_1.3.2.exe) | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
+| [AirPlayReceiver_Portable_1.3.2.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.2/AirPlayReceiver_Portable_1.3.2.zip) | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe. Also the asset used by the in-app updater from 1.3.0 onward |
+
+> **Upgrading from 1.3.0 / 1.3.1:** click **Check for Updates** in the launcher to update automatically.
+>
+> **Upgrading from 1.2.x:** install manually. The 1.2.x in-app updater only accepts the old runtime file list (`java-airplay-server-fixed.jar`) and rejects this package.
+
+---
+
+<details>
+<summary>What's new in v1.3.1</summary>
 
 - **Fullscreen & window stability**:
   - Keep a single undecorated window and `Canvas` peer across fullscreen/windowed switches (no `dispose()` / D3D11 swapchain recreation); all display state changes are serialized on the EDT with an immutable snapshot and bounded IPC timeouts.
@@ -26,16 +47,7 @@ Starting with **v1.3.0** the core is rebased onto the upstream 1.1.x code line (
   - Single-instance launcher lock per installation directory (second launch raises the existing window); dynamic control-port handshake (`AIRPLAY_CONTROL_PORT=`), 45 s startup timeout, stoppable `STARTING` state, bounded `ControlServer` bind, and unified `ApplicationShutdown` coordination.
   - Stricter update/package verification (`Start-Class`, `Implementation-Version`, entry bytecode, `BOOT-INF/classpath.idx`, `--validate-player`, SHA-256 manifest, Gradle `windowsBootJar` dependency filtering), plus transient directory-move retry in `AirPlayUpdater.exe` for reliable rollback on Windows.
 
-## Download (v1.3.1)
-
-| File | Type | Description |
-| --- | --- | --- |
-| [AirPlayReceiver_Setup_1.3.1.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Setup_1.3.1.exe) | Installer | Guided setup, Start-menu/desktop shortcuts, uninstall from "Settings → Apps"; grants write permission on the install folder |
-| [AirPlayReceiver_Portable_1.3.1.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Portable_1.3.1.zip) | Portable | Extract anywhere and run `AirPlayReceiver.exe`; settings live in `application.properties` next to the exe. Also the asset used by the in-app updater from 1.3.0 onward |
-
-> **Upgrading from 1.3.0:** click **Check for Updates** in the launcher to update automatically.
->
-> **Upgrading from 1.2.x:** install manually. The 1.2.x in-app updater only accepts the old runtime file list (`java-airplay-server-fixed.jar`) and rejects this package.
+</details>
 
 ---
 

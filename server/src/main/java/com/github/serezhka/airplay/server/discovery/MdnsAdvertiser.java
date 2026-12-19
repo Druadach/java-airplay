@@ -10,10 +10,14 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
@@ -25,54 +29,162 @@ public class MdnsAdvertiser {
 
     private static final String AIRPLAY_SERVICE_TYPE = "._airplay._tcp.local";
     private static final String AIRTUNES_SERVICE_TYPE = "._raop._tcp.local";
+    private static final long WATCH_INTERVAL_SECONDS = 5;
+    private static final long SUSPEND_JUMP_MILLIS = 30_000;
 
     private final String serverName;
     private final boolean hlsEnabled;
     private final String pairingPublicKey;
     private final boolean mdnsLoopback;
 
-    private final List<JmDNS> jmDNSList = new ArrayList<>();
+    private final Map<InetAddress, JmDNS> active = new LinkedHashMap<>();
+    private ScheduledExecutorService watcher;
+    private int advertisedPort;
+    private volatile boolean running;
+    private long lastTickWallMillis;
+    private long lastTickMonoNanos;
 
-    public void start(int airTunesPort) throws Exception {
+    public synchronized void start(int airTunesPort) throws Exception {
+        advertisedPort = airTunesPort;
+        running = true;
+        lastTickWallMillis = System.currentTimeMillis();
+        lastTickMonoNanos = System.nanoTime();
         log.info("HLS {} features {} pk {}", hlsEnabled ? "enabled" : "disabled",
                 AdvertisedReceiver.featuresTxt(hlsEnabled), pairingPublicKey);
-        NetworkInterface.networkInterfaces()
-                .filter(networkInterfaceFilter())
-                .flatMap(NetworkInterface::inetAddresses)
-                .filter(inetAddressFilter())
-                .forEach(inetAddress -> {
-                    try {
-                        byte[] hardwareAddress = NetworkInterface.getByInetAddress(inetAddress).getHardwareAddress();
-                        String mac = hardwareAddressBytesToString(hardwareAddress);
-
-                        JmDNS jmDNS = JmDNS.create(inetAddress);
-                        jmDNS.registerService(ServiceInfo.create(serverName + AIRPLAY_SERVICE_TYPE,
-                                serverName, airTunesPort, 0, 0, airPlayMDNSProps(mac)));
-                        String airTunesServerName = mac.replaceAll(":", "") + "@" + serverName;
-                        jmDNS.registerService(ServiceInfo.create(airTunesServerName + AIRTUNES_SERVICE_TYPE,
-                                airTunesServerName, airTunesPort, 0, 0, airTunesMDNSProps()));
-                        // Loopback registrations are noise at INFO; LAN address is the discovery path.
-                        if (inetAddress.isLoopbackAddress()) {
-                            log.debug("{} / {} registered on {}, port {}",
-                                    serverName + AIRPLAY_SERVICE_TYPE,
-                                    airTunesServerName + AIRTUNES_SERVICE_TYPE,
-                                    inetAddress.getHostAddress(), airTunesPort);
-                        } else {
-                            log.info("{} registered on {}, port {}",
-                                    serverName + AIRPLAY_SERVICE_TYPE,
-                                    inetAddress.getHostAddress(), airTunesPort);
-                        }
-
-                        jmDNSList.add(jmDNS);
-                    } catch (IOException e) {
-                        log.error(e.getMessage());
-                    }
-                });
+        reconcile(false);
+        watcher = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "airplay-mdns-watch");
+            t.setDaemon(true);
+            return t;
+        });
+        watcher.scheduleWithFixedDelay(this::watchNetworkAndResume,
+                WATCH_INTERVAL_SECONDS, WATCH_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
-    public void stop() {
-        for (final JmDNS jmDNS : jmDNSList) {
+    public synchronized void stop() {
+        running = false;
+        if (watcher != null) {
+            watcher.shutdownNow();
+            watcher = null;
+        }
+        closeAll();
+    }
+
+    private synchronized void watchNetworkAndResume() {
+        if (!running) {
+            return;
+        }
+        long nowWall = System.currentTimeMillis();
+        long nowMono = System.nanoTime();
+        long wallDelta = nowWall - lastTickWallMillis;
+        long monoDelta = TimeUnit.NANOSECONDS.toMillis(nowMono - lastTickMonoNanos);
+        lastTickWallMillis = nowWall;
+        lastTickMonoNanos = nowMono;
+        boolean resumed = detectSleepResume(wallDelta, monoDelta);
+        if (resumed) {
+            log.info("System resume or long pause detected (wall {} ms, mono {} ms); refreshing mDNS",
+                    wallDelta, monoDelta);
+        }
+        try {
+            reconcile(resumed);
+        } catch (Exception e) {
+            log.debug("mDNS refresh failed: {}", e.toString());
+        }
+    }
+
+    static boolean detectSleepResume(long wallDeltaMillis, long monoDeltaMillis) {
+        return Math.abs(wallDeltaMillis - monoDeltaMillis) >= SUSPEND_JUMP_MILLIS
+                || wallDeltaMillis >= SUSPEND_JUMP_MILLIS;
+    }
+
+    private void reconcile(boolean forceRefresh) throws SocketException {
+        Map<InetAddress, String> desired = collectAddresses();
+        if (forceRefresh) {
+            closeAll();
+        } else {
+            Set<InetAddress> stale = new LinkedHashSet<>();
+            for (InetAddress addr : active.keySet()) {
+                if (!desired.containsKey(addr)) {
+                    stale.add(addr);
+                }
+            }
+            for (InetAddress addr : stale) {
+                closeOne(addr, active.remove(addr));
+            }
+        }
+        for (Map.Entry<InetAddress, String> entry : desired.entrySet()) {
+            InetAddress addr = entry.getKey();
+            if (active.containsKey(addr)) {
+                continue;
+            }
+            registerOn(addr, entry.getValue(), advertisedPort);
+        }
+    }
+
+    private Map<InetAddress, String> collectAddresses() throws SocketException {
+        Map<InetAddress, String> addresses = new LinkedHashMap<>();
+        NetworkInterface.networkInterfaces()
+                .filter(networkInterfaceFilter())
+                .forEach(ni -> {
+                    byte[] hw;
+                    try {
+                        hw = ni.getHardwareAddress();
+                    } catch (SocketException e) {
+                        hw = null;
+                    }
+                    String mac = hardwareAddressBytesToString(hw);
+                    ni.inetAddresses()
+                            .filter(inetAddressFilter())
+                            .forEach(addr -> addresses.putIfAbsent(addr, mac));
+                });
+        return addresses;
+    }
+
+    private void registerOn(InetAddress inetAddress, String mac, int airTunesPort) {
+        try {
+            JmDNS jmDNS = JmDNS.create(inetAddress);
+            jmDNS.registerService(ServiceInfo.create(serverName + AIRPLAY_SERVICE_TYPE,
+                    serverName, airTunesPort, 0, 0, airPlayMDNSProps(mac)));
+            String airTunesServerName = mac.replaceAll(":", "") + "@" + serverName;
+            jmDNS.registerService(ServiceInfo.create(airTunesServerName + AIRTUNES_SERVICE_TYPE,
+                    airTunesServerName, airTunesPort, 0, 0, airTunesMDNSProps()));
+            // Loopback registrations are noise at INFO; LAN address is the discovery path.
+            if (inetAddress.isLoopbackAddress()) {
+                log.debug("{} / {} registered on {}, port {}",
+                        serverName + AIRPLAY_SERVICE_TYPE,
+                        airTunesServerName + AIRTUNES_SERVICE_TYPE,
+                        inetAddress.getHostAddress(), airTunesPort);
+            } else {
+                log.info("{} registered on {}, port {}",
+                        serverName + AIRPLAY_SERVICE_TYPE,
+                        inetAddress.getHostAddress(), airTunesPort);
+            }
+            active.put(inetAddress, jmDNS);
+        } catch (IOException e) {
+            log.error("Failed to register mDNS on {}: {}", inetAddress.getHostAddress(), e.getMessage());
+        }
+    }
+
+    private void closeAll() {
+        for (Map.Entry<InetAddress, JmDNS> entry : active.entrySet()) {
+            closeOne(entry.getKey(), entry.getValue());
+        }
+        active.clear();
+    }
+
+    private void closeOne(InetAddress addr, JmDNS jmDNS) {
+        if (jmDNS == null) {
+            return;
+        }
+        try {
             jmDNS.unregisterAllServices();
+        } catch (Exception e) {
+            log.debug("mDNS unregister on {} failed: {}", addr.getHostAddress(), e.toString());
+        }
+        try {
+            jmDNS.close();
+        } catch (IOException e) {
+            log.debug("mDNS close on {} failed: {}", addr.getHostAddress(), e.toString());
         }
     }
 

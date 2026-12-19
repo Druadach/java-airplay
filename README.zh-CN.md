@@ -14,11 +14,32 @@
 
 ---
 
-## v1.3.1 更新内容
+## v1.3.2 更新内容
+
+- **修复 RTSP `SETUP` 触发 Netty EventLoop 死锁**（修复投屏过程中突然断连并提示 *Unable to connect*）：
+  - 将媒体端口（`AudioServer`、`AudioControlServer`、`VideoServer`）绑定切到独立的 `NettyEventLoops.sharedMedia()` 线程池，与控制通道 `sharedWorker()` 完全隔离；移除旧的 `new Thread` + 无超时 `wait()` 包装，改为直接有期限 `bootstrap.bind().await(15s)`。此前连续收到 `AUDIO SETUP` / `VIDEO SETUP` 时，Netty 轮询可能将媒体 channel 注册派发回当前阻塞中的控制 EventLoop 线程，导致永久死锁。
+- **修复 Windows 睡眠唤醒或网络变更后 mDNS 失联**：
+  - `MdnsAdvertiser` 新增后台监听，自动检测网卡变化与系统睡眠唤醒时钟跳变，关闭失效的 `JmDNS` 套接字并重新注册 AirPlay / AirTunes 服务，无需手动重启接收器。
+
+## 下载（v1.3.2）
+
+| 文件 | 类型 | 说明 |
+| --- | --- | --- |
+| [AirPlayReceiver_Setup_1.3.2.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.2/AirPlayReceiver_Setup_1.3.2.exe) | 安装版 | 向导式安装，创建开始菜单/桌面快捷方式，可在“设置 → 应用”卸载；安装目录授予普通用户写权限 |
+| [AirPlayReceiver_Portable_1.3.2.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.2/AirPlayReceiver_Portable_1.3.2.zip) | 便携版 | 解压到任意目录，双击 `AirPlayReceiver.exe`；配置保存在同目录 `application.properties`。1.3.0 起应用内自动更新也使用该包 |
+
+> **从 1.3.0 / 1.3.1 升级：** 在启动器内点击「检查更新」即可自动更新。
+>
+> **从 1.2.x 升级：** 请手动下载安装。1.2.x 自带更新器只识别旧的运行文件清单（`java-airplay-server-fixed.jar`），会拒绝本版本安装包。
+
+---
+
+<details>
+<summary>v1.3.1 更新内容</summary>
 
 - **全屏与窗口稳定性**：
   - 全屏/窗口切换全程复用同一个无边框窗口与渲染 `Canvas` peer，不再销毁重建导致 Windows D3D11 画面失效；显示状态变更全部串行在 EDT 执行，对外发布不可变状态快照并给控制通道加超时保护，消除死锁。
-  - 窗口模式自绘扁平标题栏，提供最小化、最大化（即全屏，亦支持双击标题栏）和关闭（立即隐藏窗口并优雅停止服务）三个按钮；切换模式自动清除交接冻结帧，窗口模式不再抓取桌面遮挡内容。
+  - 窗口模式自绘扁平标题栏，提供最小化、最大化（即全屏，亦支持双击标题栏）和关闭（立即隐藏窗口并优雅停止服务）三个按钮；切换模式自动清理交接冻结帧，窗口模式不再抓取桌面遮挡内容。
   - HLS 输出改为按代次（generation）注册与退役，避免旧条目把句柄绑到新 sink；解耦 `FullscreenController` 与 `Playback`，开启 dump 录屏时全屏控制仍可用。
 - **中文配置与兼容性**：
   - 启动器保存非 ASCII 值（中文、emoji 等）自动转义为 `\uXXXX` 以兼容 Spring Boot ISO-8859-1 解析，读写剥离 UTF-8 BOM，对齐布尔/枚举校验；新增 `ExternalPlayerSettings`，直接通过 `run_airplay_server.bat` 启动也支持 UTF-8 配置与旧键兼容。
@@ -26,16 +47,7 @@
   - 按安装目录单实例互斥（二次启动自动唤起已有窗口）；控制端口改为动态握手（`AIRPLAY_CONTROL_PORT=`），支持 45 秒启动超时与启动中取消，`ControlServer` 绑定改为有期限等待，统一退出协调（`ApplicationShutdown`）。
   - 加固构建与自动更新校验（`Start-Class`、`Implementation-Version`、入口类魔数、`BOOT-INF/classpath.idx`、`--validate-player`、SHA-256 清单、Gradle `windowsBootJar` 依赖裁剪）；Windows 更新助手 `AirPlayUpdater.exe` 增加瞬时目录锁重试，确保失败时可完整回滚。
 
-## 下载（v1.3.1）
-
-| 文件 | 类型 | 说明 |
-| --- | --- | --- |
-| [AirPlayReceiver_Setup_1.3.1.exe](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Setup_1.3.1.exe) | 安装版 | 向导式安装，创建开始菜单/桌面快捷方式，可在“设置 → 应用”卸载；安装目录授予普通用户写权限 |
-| [AirPlayReceiver_Portable_1.3.1.zip](https://github.com/Druadach/java-airplay/releases/download/v1.3.1/AirPlayReceiver_Portable_1.3.1.zip) | 便携版 | 解压到任意目录，双击 `AirPlayReceiver.exe`；配置保存在同目录 `application.properties`。1.3.0 起应用内自动更新也使用该包 |
-
-> **从 1.3.0 升级：** 在启动器内点击「检查更新」即可自动更新。
->
-> **从 1.2.x 升级：** 请手动下载安装。1.2.x 自带更新器只识别旧的运行文件清单（`java-airplay-server-fixed.jar`），会拒绝本版本安装包。
+</details>
 
 ---
 

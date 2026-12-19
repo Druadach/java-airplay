@@ -22,6 +22,7 @@ final class NettyEventLoops {
 
     private static final AtomicReference<EventLoopGroup> BOSS = new AtomicReference<>();
     private static final AtomicReference<EventLoopGroup> WORKER = new AtomicReference<>();
+    private static final AtomicReference<EventLoopGroup> MEDIA = new AtomicReference<>();
 
     private NettyEventLoops() {
     }
@@ -33,6 +34,16 @@ final class NettyEventLoops {
     static EventLoopGroup sharedWorker() {
         int threads = Math.max(2, Runtime.getRuntime().availableProcessors() / 2);
         return WORKER.updateAndGet(existing -> alive(existing) ? existing : create(threads));
+    }
+
+    /**
+     * Separate group for media UDP/TCP sockets bound from RTSP SETUP on {@link #sharedWorker()}.
+     * Keeping control and media registration on disjoint groups prevents an event loop from
+     * blocking on a channel registration queued onto itself.
+     */
+    static EventLoopGroup sharedMedia() {
+        int threads = Math.max(2, Runtime.getRuntime().availableProcessors() / 2);
+        return MEDIA.updateAndGet(existing -> alive(existing) ? existing : create(threads));
     }
 
     /** Prefer {@link #sharedBoss()}/{@link #sharedWorker()}; kept for tests that need an isolated group. */
